@@ -127,7 +127,8 @@ def _validate_mock(tmp_path, *extra):
   return run_script(
       'validate_graph.py', os.path.join(REPO_ROOT, 'sdow', 'sdow.sqlite'),
       os.path.join(REPO_ROOT, 'sdow', 'csr'), '--min-pages', '1', '--min-links', '1',
-      '--min-redirects', '1', '--known-article', '1', '--search', '1', '3',
+      '--min-redirects', '1', '--known-article', '1', '--known-redirect', '33_(number)',
+      '--search', '1', '3',
       '--stats-out', str(tmp_path / 'stats.json'), *extra)
 
 
@@ -150,3 +151,141 @@ def test_validate_graph_rejects_a_thin_graph(tmp_path):
   result = _validate_mock(tmp_path, '--min-pages', '1000000')
   assert result.returncode == 1
   assert 'below the sanity floor' in result.stdout
+
+
+def _validate_with_unflagged_redirects(tmp_path, titles):
+  """Validates a copy of the mock graph whose given redirects are flagged as articles."""
+  import shutil
+  import sqlite3
+  subprocess.run(
+      [sys.executable, os.path.join(SCRIPTS_DIR, 'create_mock_databases.py')],
+      check=True, cwd=REPO_ROOT, capture_output=True)
+  broken = tmp_path / 'broken.sqlite'
+  shutil.copy(os.path.join(REPO_ROOT, 'sdow', 'sdow.sqlite'), str(broken))
+  conn = sqlite3.connect(str(broken))
+  conn.executemany('UPDATE pages SET is_redirect = 0 WHERE title = ?', [(t,) for t in titles])
+  conn.commit()
+  conn.close()
+  return run_script(
+      'validate_graph.py', str(broken), os.path.join(REPO_ROOT, 'sdow', 'csr'),
+      '--min-pages', '1', '--min-links', '1', '--min-redirects', '1', '--known-article', '1',
+      '--known-redirect', '33_(number)', '--search', '1', '3')
+
+
+def test_validate_graph_rejects_redirect_flags_that_disagree_with_the_redirects_table(tmp_path):
+  """The page_is_new-as-redirect bug: redirects left flagged as articles must fail the build."""
+  result = _validate_with_unflagged_redirects(
+      tmp_path, ['30_(number)', '32_(number)', '34_(number)'])
+  assert result.returncode == 1
+  assert 'wrong dump column' in result.stdout
+
+
+def test_validate_graph_rejects_a_known_redirect_that_resolves_to_itself(tmp_path):
+  result = _validate_with_unflagged_redirects(tmp_path, ['33_(number)'])
+  assert result.returncode == 1
+  assert 'is a redirect but resolved to itself' in result.stdout
+
+
+# ---------------------------------------------------------------------------------------------
+# dump_records.sh: row extraction from the SQL dumps, for both layouts Wikimedia has shipped.
+# ---------------------------------------------------------------------------------------------
+
+DUMP_ROWS = {
+    'redirect': ["10,0,'Computer_accessibility','',''",
+                 "13,0,'History_(of)_Afghanistan','',''",
+                 "14,0,'O\\'Brien','','Early life'"],
+    'page': ["10,0,'AccessibleComputing',1,0,0.856935107283,'20261108211722','20261108232642',"
+             "1367012995,111,'wikitext',NULL",
+             "12,0,'Anarchism',0,0,0.870480291199,'20261127190009','20261127191226',"
+             "1387138923,114283,'wikitext',NULL"],
+    'pagelinks': ['1939,0,2', '3040,0,2', '3041,4,7'],
+    'linktarget': ["115058193,-2,'Call_of_Duty'", "2,0,'Foo_(bar)'", "3,0,'Baz'"],
+}
+
+DUMP_PREAMBLE = (
+    '-- MySQL dump\n'
+    'DROP TABLE IF EXISTS `{0}`;\n'
+    'CREATE TABLE `{0}` (\n'
+    '  `x` int(8) unsigned NOT NULL DEFAULT 0\n'
+    ') ENGINE=InnoDB DEFAULT CHARSET=binary;\n'
+    '/*!40000 ALTER TABLE `{0}` DISABLE KEYS */;\n')
+
+
+def _one_line_dump(table, rows):
+  """The pre-2026 layout: each INSERT carries all its rows on one line."""
+  half = len(rows) // 2 or 1
+  inserts = [rows[:half], rows[half:]]
+  body = ''.join('INSERT INTO `{0}` VALUES {1};\n'.format(
+      table, ','.join('({0})'.format(row) for row in chunk)) for chunk in inserts if chunk)
+  return DUMP_PREAMBLE.format(table) + body + '/*!40000 ALTER TABLE `{0}` ENABLE KEYS */;\n'.format(
+      table)
+
+
+def _row_per_line_dump(table, rows):
+  """The late-2026 layout: the INSERT line stands alone and each row has its own line."""
+  body = 'INSERT INTO `{0}` VALUES\n'.format(table)
+  body += ''.join('({0}){1}\n'.format(row, ';' if i == len(rows) - 1 else ',')
+                  for i, row in enumerate(rows))
+  return DUMP_PREAMBLE.format(table) + body + '/*!40000 ALTER TABLE `{0}` ENABLE KEYS */;\n'.format(
+      table)
+
+
+def _dump_records(table, sql):
+  return subprocess.run(['bash', os.path.join(SCRIPTS_DIR, 'dump_records.sh'), table],
+                        input=sql, capture_output=True, text=True, check=False)
+
+
+def test_dump_records_reads_both_dump_layouts():
+  for table, rows in DUMP_ROWS.items():
+    for layout in (_one_line_dump, _row_per_line_dump):
+      result = _dump_records(table, layout(table, rows))
+      assert result.returncode == 0, (table, layout.__name__, result.stderr)
+      assert result.stdout.splitlines() == rows, (table, layout.__name__)
+
+
+def test_dump_records_survives_a_row_broken_across_lines():
+  """A raw line break inside a value (real: page 71701640) must not end the statement early."""
+  sql = _row_per_line_dump('redirect', [
+      "71701640,0,'Victoria_(state)','','104-2,3,(6\n7),11'",
+      "71701641,0,'After_the_break','',''",
+  ])
+  rows = _dump_records('redirect', sql).stdout.splitlines()
+  assert rows[0].startswith('71701640,0,')
+  assert rows[-1] == "71701641,0,'After_the_break','',''"
+
+
+def test_dump_records_ignores_other_tables_and_fails_on_no_rows():
+  # Rows of a different table are not this table's rows.
+  assert _dump_records('page', _row_per_line_dump('redirect', DUMP_ROWS['redirect'])
+                       ).returncode != 0
+  # A layout it cannot read must fail the stage loudly, not yield an empty graph.
+  assert _dump_records('redirect', DUMP_PREAMBLE.format('redirect')).returncode != 0
+
+
+def _page_flag_sed():
+  """The page-trim redirect-flag expression, exactly as buildDatabase.sh runs it."""
+  with open(os.path.join(SCRIPTS_DIR, 'buildDatabase.sh')) as script:
+    for line in script:
+      if '{14\\}' in line and 'sed -e' in line:
+        return line.strip().lstrip('|').strip().rstrip('\\').strip()
+  raise AssertionError('page redirect-flag sed not found in buildDatabase.sh')
+
+
+def test_page_trim_reads_page_is_redirect_not_page_is_new():
+  rows = [
+      # A redirect that is not new, and a new article that is not a redirect: the columns the
+      # old pattern confused.
+      "10,0,'AccessibleComputing',1,0,0.856935107283,'20261108211722',NULL,1367012995,111,"
+      "'wikitext',NULL",
+      "84949000,0,'Brand_new_article',0,1,0.1,'20261130000000','20261130000001',1,2,"
+      "'wikitext',NULL",
+      "12,0,'Rock_\\'n\\',_roll',0,0,1e-05,'20261127190009',NULL,1,2,'wikitext',NULL",
+  ]
+  trimmed = subprocess.run(
+      ['bash', '-c', "sed -e $\"s/,0,'/\\t/\" | " + _page_flag_sed()],
+      input='\n'.join(rows) + '\n', capture_output=True, text=True, check=True).stdout
+  assert trimmed.splitlines() == [
+      'AccessibleComputing\t1'.join(['10\t', '']),
+      'Brand_new_article\t0'.join(['84949000\t', '']),
+      "Rock_\\'n\\',_roll\t0".join(['12\t', '']),
+  ]

@@ -11,6 +11,10 @@
 #   MAX_HOURS     hard cap on the instance's life, whatever happens
 #   KEEP_ON_FAIL  1 = leave the instance up after a failure for debugging over SSM
 #
+# Raw Wikipedia dumps are cached under s3://$BUCKET/dumps/$DATE/ (expiring after 30 days) once
+# their SHA-1s verify, and restored (and re-verified) by a retry, which then skips the ~40 minute
+# download from Wikimedia.
+#
 # Output, under s3://$BUCKET/graphs/$DATE/: wikinaut.sqlite, csr/*.npy, csr/csr_meta.json,
 # build.log (refreshed every 5 minutes), and manifest.json written LAST as the
 # "build complete and validated" marker. A failed build writes FAILED instead.
@@ -24,12 +28,30 @@ LOG=/var/log/wikinaut-build.log
 exec > >(tee -a "$LOG") 2>&1
 
 S3="s3://$BUCKET/graphs/$DATE"
+DUMP_CACHE="s3://$BUCKET/dumps/$DATE"
+DUMP_DIR=/scratch/wikinaut/scripts/dump
 STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 SUCCEEDED=0
 
 # Billing guard first: the instance's shutdown behavior is terminate, so this ends it even if
 # everything below hangs.
 shutdown -h "+$((MAX_HOURS * 60))"
+
+# Copies each downloaded dump that verifies against its SHA-1 to the S3 cache, skipping ones
+# already there. A partial or corrupt file never verifies, so it is never cached.
+cache_dumps() {
+  local file name
+  [ -f "$DUMP_DIR/enwiki-$DATE-sha1sums.txt" ] || return 0
+  ( cd "$DUMP_DIR" && aws s3 cp "enwiki-$DATE-sha1sums.txt" "$DUMP_CACHE/" --only-show-errors )
+  for file in "$DUMP_DIR"/enwiki-"$DATE"-*.sql.gz; do
+    [ -f "$file" ] || continue
+    name=$(basename "$file")
+    aws s3 ls "$DUMP_CACHE/$name" > /dev/null 2>&1 && continue
+    if ( cd "$DUMP_DIR" && grep " $name\$" "enwiki-$DATE-sha1sums.txt" | sha1sum -c --quiet - ); then
+      aws s3 cp "$file" "$DUMP_CACHE/$name" --only-show-errors && echo "[INFO] Cached $name"
+    fi
+  done
+}
 
 finish() {
   local code=$?
@@ -38,6 +60,7 @@ finish() {
     echo "[ERROR] Graph build for $DATE failed (exit $code) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   fi
   if command -v aws > /dev/null; then
+    cache_dumps
     aws s3 cp "$LOG" "$S3/build.log" --only-show-errors
     if [ "$SUCCEEDED" != 1 ]; then
       echo "exit $code" | aws s3 cp - "$S3/FAILED" --only-show-errors
@@ -94,6 +117,23 @@ free -g
 aws s3 cp "s3://$BUCKET/$SRC_KEY" /scratch/src.tar.gz --only-show-errors
 mkdir -p /scratch/wikinaut
 tar -xzf /scratch/src.tar.gz -C /scratch/wikinaut
+
+# Restore cached dumps from an earlier attempt. Anything that fails its SHA-1 is deleted, so
+# buildDatabase.sh downloads it afresh (it skips files that already exist without re-checking).
+mkdir -p "$DUMP_DIR"
+if aws s3 cp "$DUMP_CACHE/enwiki-$DATE-sha1sums.txt" "$DUMP_DIR/" --only-show-errors 2> /dev/null; then
+  aws s3 cp "$DUMP_CACHE/" "$DUMP_DIR/" --recursive --only-show-errors
+  for file in "$DUMP_DIR"/enwiki-"$DATE"-*.sql.gz; do
+    [ -f "$file" ] || continue
+    name=$(basename "$file")
+    if ( cd "$DUMP_DIR" && grep " $name\$" "enwiki-$DATE-sha1sums.txt" | sha1sum -c --quiet - ); then
+      echo "[INFO] Restored $name from the dump cache"
+    else
+      echo "[WARN] Cached $name failed its SHA-1; it will be downloaded again"
+      rm -f "$file"
+    fi
+  done
+fi
 
 python3 -m venv /scratch/venv
 /scratch/venv/bin/pip install -q -r /scratch/wikinaut/requirements.txt

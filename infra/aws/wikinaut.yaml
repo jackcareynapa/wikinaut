@@ -148,6 +148,10 @@ Resources:
             Status: Enabled
             Prefix: src/
             ExpirationInDays: 30
+          - Id: expire-cached-dumps
+            Status: Enabled
+            Prefix: dumps/
+            ExpirationInDays: 30
 
   ApiRepository:
     Type: AWS::ECR::Repository
@@ -229,7 +233,9 @@ Resources:
                 Resource: !Sub '${GraphsBucket.Arn}/src/*'
               - Effect: Allow
                 Action: [s3:PutObject, s3:GetObject, s3:AbortMultipartUpload]
-                Resource: !Sub '${GraphsBucket.Arn}/graphs/*'
+                Resource:
+                  - !Sub '${GraphsBucket.Arn}/graphs/*'
+                  - !Sub '${GraphsBucket.Arn}/dumps/*'   # raw Wikipedia dumps, cached for retries
               - Effect: Allow
                 Action: s3:ListBucket
                 Resource: !GetAtt GraphsBucket.Arn

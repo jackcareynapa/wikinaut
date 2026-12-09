@@ -79,6 +79,14 @@ trims `pagelinks` (new schema) to `<source id>\t<target id>` and `linktarget` to
 `<target id>\t<title>`, then `scripts/replace_link_targets_in_links_file.py` joins them to
 recreate the legacy `<source id>\t<title>` links file the rest of the pipeline consumes.
 All build scripts are Python 3. If you touch dump processing, preserve this join.
+
+**Dump layout is not stable.** Late 2026 the SQL dumps switched from one-line INSERTs to one row
+per line, and the trim stages silently matched nothing. Rows are now extracted by
+`scripts/dump_records.sh` (both layouts, tested); fix layout changes there, not inline. The
+`page` trim reads the redirect flag by anchoring on the columns AFTER it; positional patterns
+broke once already (they read `page_is_new` after `page_restrictions` was dropped, pruning every
+new article). `scripts/validate_graph.py` cross-checks redirect flags against the redirects
+table; keep that gate.
 Full detail lives in `docs/data-source.md`.
 
 ## Algorithm notes (don't reinvent these)

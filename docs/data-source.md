@@ -9,6 +9,7 @@ scripts against current dumps.
 
 - [Data source](#data-source)
 - [The 2024 `pagelinks` schema change](#the-2024-pagelinks-schema-change)
+- [The late-2026 dump layout change](#the-late-2026-dump-layout-change-and-the-page-redirect-flag)
 - [Prerequisites](#prerequisites)
 - [Building the database](#building-the-database)
   - [Quick start](#quick-start)
@@ -60,6 +61,26 @@ was Python 2). If you touch dump processing, **preserve this `linktarget` join.*
 
 > The Rust project [`hut8/wikiwalk`](https://github.com/hut8/wikiwalk) is a useful reference for the
 > same join logic.
+
+## The late-2026 dump layout change, and the page redirect flag
+
+**Late 2026, the SQL dumps changed layout.** Each `INSERT INTO ... VALUES` used to carry all of its
+rows on one line; now the `INSERT` line stands alone and every row follows on its own line. The
+trim stages matched only the old layout, so against the 20261201 dump they extracted nothing
+(caught only because an empty `grep` fails the stage under `pipefail`). All four trim stages now
+read rows through [`dump_records.sh`](../scripts/dump_records.sh), which handles both layouts and is
+covered by `tests/test_build_scripts.py`. **If a dump layout changes again, fix it there.**
+
+Investigating that turned up an older, silent bug. The `page` trim read the redirect flag as "the
+second column after the title", which was right while `page_restrictions` sat between them. That
+column is gone, so the pattern had been reading **`page_is_new`** as the redirect flag. Real redirects
+were kept as articles (so a search naming a redirect could resolve to the redirect stub), and since
+`prune_pages_file.py` drops pages flagged as redirects that aren't in the redirects table, **every
+recently created article was pruned from the graph**. Graphs built before the fix (including the
+one last served from Fly.io) have it: about 6.2M pages flagged against 11.9M redirects, with
+`AccessibleComputing` flagged as an article. The pattern now anchors on the columns that follow the
+flag, and `validate_graph.py` fails any build whose redirect flags disagree with its redirects table
+or where `AccessibleComputing` doesn't resolve through its redirect.
 
 ## Prerequisites
 
@@ -179,7 +200,9 @@ The box ([`infra/aws/build_userdata.sh`](../infra/aws/build_userdata.sh)) is an 
    *terminate*);
 2. installs the [prerequisites](#prerequisites) except `aria2`: the torrent path uploads to peers
    while it downloads, which is billed EC2 egress, so downloads use `wget` (~4 MB/s from
-   Wikimedia, about 50 minutes for the dumps);
+   Wikimedia, about 40 minutes for the dumps). Verified dumps are cached in
+   `s3://<bucket>/dumps/<date>/` for 30 days, so a retry of the same date restores them (and
+   re-checks their SHA-1s) in about a minute instead;
 3. formats the NVMe disk as scratch and points `TMPDIR` at it so `sort` spills there;
 4. runs `WIKINAUT_SKIP_GZ=1 ./buildDatabase.sh <date>` (the upload uses the raw file, so the
    `.gz` stage is skipped), then `build_csr_graph.py`;

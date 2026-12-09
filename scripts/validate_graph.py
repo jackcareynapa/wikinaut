@@ -5,14 +5,18 @@ Checks, failing loudly on any miss:
   1. the meta table records the expected dump date (when one is given);
   2. the pages / links / redirects tables are populated past sanity floors, so a silently
      broken build (the classic symptom of a dump-schema change is near-empty links) is caught;
-  3. a well-known article resolves to a non-redirect page;
+  3. a well-known article resolves to a non-redirect page, and a well-known redirect resolves
+     THROUGH its redirect;
+  3b. the pages table's redirect flags agree with the redirects table (a dump-schema change once
+     made the build read page_is_new as the redirect flag: real redirects became articles and
+     every new article was pruned, with nothing else failing);
   4. the CSR arrays load against this graph (same dump) and a real search through them finds
      paths, i.e. the exact production read path works end to end.
 
 Usage:
   python validate_graph.py <wikinaut.sqlite> <csr dir> [--expect-dump-date YYYYMMDD]
                            [--stats-out stats.json] [--min-pages N] [--min-links N]
-                           [--min-redirects N] [--known-article TITLE]
+                           [--min-redirects N] [--known-article TITLE] [--known-redirect TITLE]
                            [--search SOURCE TARGET ...]
 
 The default floors are well under English Wikipedia's real sizes (~7M articles plus ~11M
@@ -34,6 +38,13 @@ from sdow.database import Database  # noqa: E402
 
 KNOWN_ARTICLE = 'Kevin_Bacon'
 
+# A long-standing redirect (to Computer accessibility); page ID 10, one of the oldest pages.
+KNOWN_REDIRECT = 'AccessibleComputing'
+
+# Pages flagged as redirects vs. rows in the redirects table. They differ only by redirects whose
+# target is missing, so the smaller must be at least this fraction of the larger.
+MIN_REDIRECT_FLAG_AGREEMENT = 0.8
+
 # Pairs of long-lived, heavily linked articles; at least one must have a path.
 SEARCH_PAIRS = (('Cat', 'Dog'), ('Kevin_Bacon', 'Philosophy'))
 
@@ -48,7 +59,8 @@ def _count(conn, table):
 
 def validate(sqlite_path, csr_dir, expect_dump_date=None,
              min_pages=5000000, min_links=4000000, min_redirects=3000000,
-             known_article=KNOWN_ARTICLE, search_pairs=SEARCH_PAIRS):
+             known_article=KNOWN_ARTICLE, search_pairs=SEARCH_PAIRS,
+             known_redirect=KNOWN_REDIRECT):
   """Validates the graph and returns a dict of stats for the build manifest.
 
   Raises:
@@ -58,6 +70,8 @@ def validate(sqlite_path, csr_dir, expect_dump_date=None,
   stats = {
       'pages': _count(conn, 'pages'),
       'articles': conn.execute('SELECT COUNT(*) FROM pages WHERE is_redirect = 0;').fetchone()[0],
+      'flagged_redirects': conn.execute(
+          'SELECT COUNT(*) FROM pages WHERE is_redirect = 1;').fetchone()[0],
       'links_rows': _count(conn, 'links'),
       'redirects': _count(conn, 'redirects'),
   }
@@ -71,6 +85,12 @@ def validate(sqlite_path, csr_dir, expect_dump_date=None,
     if stats[name] < floor:
       raise ValidationError('{0} = {1} is below the sanity floor {2}'.format(
           name, stats[name], floor))
+
+  flagged, table = stats['flagged_redirects'], stats['redirects']
+  if min(flagged, table) < MIN_REDIRECT_FLAG_AGREEMENT * max(flagged, table):
+    raise ValidationError(
+        '{0} pages are flagged as redirects but the redirects table has {1} rows; the page '
+        'redirect flag is probably being read from the wrong dump column'.format(flagged, table))
 
   with tempfile.TemporaryDirectory() as scratch:
     searches_path = os.path.join(scratch, 'searches.sqlite')
@@ -87,6 +107,12 @@ def validate(sqlite_path, csr_dir, expect_dump_date=None,
     if is_redirected:
       raise ValidationError('{0} resolved through a redirect to {1}'.format(
           known_article, title))
+
+    if known_redirect:
+      _, title, is_redirected = database.fetch_page(known_redirect)
+      if not is_redirected:
+        raise ValidationError('{0} is a redirect but resolved to itself ({1})'.format(
+            known_redirect, title))
 
     graph = CSRGraph.load(csr_dir, expected_dump_date=database.dump_date)
     if graph is None:
@@ -122,6 +148,8 @@ def main():
   parser.add_argument('--min-links', type=int, default=4000000)
   parser.add_argument('--min-redirects', type=int, default=3000000)
   parser.add_argument('--known-article', default=KNOWN_ARTICLE)
+  parser.add_argument('--known-redirect', default=KNOWN_REDIRECT,
+                      help='a redirect title that must resolve through to its target')
   parser.add_argument('--search', nargs=2, action='append', metavar=('SOURCE', 'TARGET'),
                       help='a title pair to search (repeatable; replaces the defaults)')
   args = parser.parse_args()
@@ -129,7 +157,8 @@ def main():
   try:
     stats = validate(args.sqlite_path, args.csr_dir, args.expect_dump_date,
                      args.min_pages, args.min_links, args.min_redirects,
-                     args.known_article, tuple(map(tuple, args.search or SEARCH_PAIRS)))
+                     args.known_article, tuple(map(tuple, args.search or SEARCH_PAIRS)),
+                     args.known_redirect)
   except (ValidationError, ValueError) as error:
     print('[ERROR] validate_graph: {0}'.format(error))
     sys.exit(1)
