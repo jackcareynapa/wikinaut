@@ -223,14 +223,15 @@ def cloudfront_prefix_list_id(aws):
   return lists[0]['PrefixListId']
 
 
-def pick_availability_zone(aws, instance_types):
+def pick_availability_zone(aws, instance_types, exclude=()):
   offerings = aws.client('ec2').describe_instance_type_offerings(
       LocationType='availability-zone',
       Filters=[{'Name': 'instance-type', 'Values': list(instance_types)}])['InstanceTypeOfferings']
   zones = {}
   for offering in offerings:
     zones.setdefault(offering['Location'], set()).add(offering['InstanceType'])
-  usable = sorted(zone for zone, types in zones.items() if types >= set(instance_types))
+  usable = sorted(zone for zone, types in zones.items()
+                  if types >= set(instance_types) and zone not in exclude)
   if not usable:
     fail('No AZ in {0} offers all of {1}'.format(aws.region, ', '.join(instance_types)))
   return usable[0]
@@ -269,6 +270,8 @@ def cmd_deploy_stack(aws, args):
   api_type = args.api_instance_type or current.get('ApiInstanceType') or 't4g.small'
   build_type = args.build_instance_type or current.get('BuildInstanceType') or 'r6gd.2xlarge'
   zone = current.get('AvailabilityZone') or pick_availability_zone(aws, (api_type, build_type))
+  secondary_zone = current.get('SecondaryAvailabilityZone') or pick_availability_zone(
+      aws, (build_type,), exclude=(zone,))
 
   parameters = {
       'ApiAmiId': ami_id,
@@ -276,6 +279,7 @@ def cmd_deploy_stack(aws, args):
       'BuildInstanceType': build_type,
       'CloudFrontPrefixListId': cloudfront_prefix_list_id(aws),
       'AvailabilityZone': zone,
+      'SecondaryAvailabilityZone': secondary_zone,
       'OriginSecretParameter': ORIGIN_SECRET_PARAMETER,
   }
   info('Deploying stack {0} in {1}: {2}'.format(aws.stack_name, aws.region, parameters))
@@ -431,20 +435,28 @@ def cmd_build_graph(aws, args):
           {'Key': 'WikinautDumpDate', 'Value': date},
           {'Key': 'WikinautGitSha', 'Value': sha},
       ]}])
+  # Big instance types regularly run out of capacity in one AZ: try every (subnet, type) pair.
   instance = None
-  for instance_type in (None,) + BUILD_FALLBACK_INSTANCE_TYPES:
-    overrides = {'InstanceType': instance_type} if instance_type else {}
-    try:
-      instance = aws.client('ec2').run_instances(**launch, **overrides)['Instances'][0]
+  for subnet_id in aws.outputs['BuildSubnetIds'].split(','):
+    for instance_type in (None,) + BUILD_FALLBACK_INSTANCE_TYPES:
+      overrides = {'NetworkInterfaces': [{
+          'DeviceIndex': 0, 'SubnetId': subnet_id, 'AssociatePublicIpAddress': True,
+          'DeleteOnTermination': True, 'Groups': [aws.outputs['BuildSecurityGroupId']]}]}
+      if instance_type:
+        overrides['InstanceType'] = instance_type
+      try:
+        instance = aws.client('ec2').run_instances(**launch, **overrides)['Instances'][0]
+        break
+      except ClientError as error:
+        if error.response['Error']['Code'] != 'InsufficientInstanceCapacity':
+          raise
+        info('No capacity for {0} in {1}; trying the next option'.format(
+            instance_type or 'the launch template\'s type', subnet_id))
+    if instance is not None:
       break
-    except ClientError as error:
-      if error.response['Error']['Code'] != 'InsufficientInstanceCapacity':
-        raise
-      info('No capacity for {0}; trying the next build instance type'.format(
-          instance_type or 'the launch template\'s type'))
   if instance is None:
-    fail('No build instance capacity in the subnet\'s AZ for any of the build types; try again '
-         'later (the source tarball is uploaded, so a retry is quick)')
+    fail('No build instance capacity in any build subnet for any build type; try again later '
+         '(the source tarball is uploaded, so a retry is quick)')
 
   info('Launched build box {0} ({1}) for dump {2}. It terminates itself when done, failed, or '
        'after {3} h.'.format(instance['InstanceId'], instance['InstanceType'], date,

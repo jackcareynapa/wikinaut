@@ -33,6 +33,11 @@ Parameters:
   AvailabilityZone:
     Type: AWS::EC2::AvailabilityZone::Name
     Description: AZ for the subnet, the API host and its data volume; must offer both types.
+  SecondaryAvailabilityZone:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: >-
+      A second AZ with its own public subnet, used only by graph-build boxes: big instance types
+      regularly run out of capacity in one AZ. build-graph tries both.
   OriginSecretParameter:
     Type: String
     Default: /wikinaut/origin-secret
@@ -80,6 +85,21 @@ Resources:
       CidrBlock: 10.42.0.0/24
       MapPublicIpOnLaunch: true
       Tags: [{Key: Name, Value: wikinaut-public}]
+
+  BuildSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref SecondaryAvailabilityZone
+      CidrBlock: 10.42.1.0/24
+      MapPublicIpOnLaunch: true
+      Tags: [{Key: Name, Value: wikinaut-build-b}]
+
+  BuildSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref BuildSubnetB
+      RouteTableId: !Ref PublicRouteTable
 
   PublicRouteTable:
     Type: AWS::EC2::RouteTable
@@ -422,5 +442,10 @@ Outputs:
     Value: !Ref DataVolume
   BuildLaunchTemplateId:
     Value: !Ref BuildLaunchTemplate
+  BuildSubnetIds:
+    Description: Subnets a build box may launch in, in order of preference
+    Value: !Join [',', [!Ref PublicSubnet, !Ref BuildSubnetB]]
+  BuildSecurityGroupId:
+    Value: !Ref BuildSecurityGroup
   ApiLogGroupName:
     Value: !Ref ApiLogGroup

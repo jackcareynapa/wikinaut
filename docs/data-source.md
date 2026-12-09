@@ -194,7 +194,10 @@ current commit to the stack's bucket and refuses to run with uncommitted changes
 sources unless given `--allow-dirty`, since the manifest records the commit a graph came from.
 
 The box ([`infra/aws/build_userdata.sh`](../infra/aws/build_userdata.sh)) is an `r6gd.2xlarge`
-(8 Graviton vCPUs, 64 GB, a 474 GB local NVMe disk) running Ubuntu 24.04. It:
+(8 Graviton vCPUs, 64 GB, a 474 GB local NVMe disk) running Ubuntu 24.04. Instance types this big
+regularly run out of capacity in one AZ, so `build-graph` tries each of the stack's two build
+subnets (two AZs) with `r6gd.2xlarge` and then `r7gd.2xlarge`, and takes the first that launches.
+The box:
 
 1. schedules its own shutdown after 8 hours as a billing guard (its shutdown behavior is
    *terminate*);
