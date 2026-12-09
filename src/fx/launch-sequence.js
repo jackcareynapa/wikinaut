@@ -84,16 +84,19 @@
         }, beat(1170));
       }
 
-      // Hold a beat while thrust builds (flame + smoke ignite, embers fly), then climb
-      // hard off the pad — ease-IN so it accelerates like a rocket, rising well clear of
-      // the console while the engine trail blooms into a plume behind it.
+      // Hold a beat while thrust builds (flame + smoke ignite, embers fly), then climb well
+      // clear of the console while the engine trail blooms into a plume behind it. The climb
+      // eases IN and OUT, ending in a hover: the cruise then pulls away from rest while it
+      // turns the nose toward the link. An ease-in climb ended at ~2x cruise speed, then the
+      // ship stopped dead and restarted from zero, and a cruise that kept the momentum would
+      // snap whenever the link lies below the pad.
       const riseY = clamp(start.y - 360, 8, start.y);
       if (reduce) {
         Figure.moveTo(start.x, riseY);
       } else {
         await sleep(beat(170));
         await animate(beat(1000), (progress, now) => {
-          const eased = easeInCubic(progress);
+          const eased = easeInOutCubic(progress);
           Figure.moveTo(start.x, lerp(start.y, riseY, eased));
           Trail.addPoint(runtime.figurePosition.x, runtime.figurePosition.y, now);
         });

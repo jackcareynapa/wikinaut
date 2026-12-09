@@ -85,10 +85,16 @@
       Figure.headToward(runtime.figurePosition.x, runtime.figurePosition.y, targetX, runtime.figurePosition.y);
     },
 
+    // Snapped to DEVICE pixels, not CSS pixels. Whole-CSS-px rounding quantized slow flight
+    // into uneven steps (1.25px/frame at 150 px/s on a 120Hz screen moved 1,1,1,2: about 60%
+    // frame-to-frame speed jitter); on a 2x screen device pixels halve that error, and the
+    // hull still rasterizes crisply at rest.
     moveTo(x, y) {
       runtime.figurePosition = {x, y};
+      const dpr = window.devicePixelRatio || 1;
+      const px = (n) => Math.round(n * dpr) / dpr;
       dom.figure.style.transform =
-        `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0) rotate(${runtime.figureAngle.toFixed(1)}deg)`;
+        `translate3d(${px(x)}px, ${px(y)}px, 0) rotate(${runtime.figureAngle.toFixed(1)}deg)`;
     },
 
     // Heading AND position in one write — for the per-frame callers. setAngle() re-writes the

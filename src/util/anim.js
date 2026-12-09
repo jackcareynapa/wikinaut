@@ -68,6 +68,10 @@
     return value * value * value;
   }
 
+  function easeInOutCubic(value) {
+    return value < 0.5 ? 4 * value * value * value : 1 - Math.pow(-2 * value + 2, 3) / 2;
+  }
+
   // Cubic bézier on one axis: p0 → (controls) p1, p2 → p3.
   function cubicBezier(t, p0, p1, p2, p3) {
     const inv = 1 - t;
@@ -179,97 +183,166 @@
     };
   }
 
-  // Plan one hop's velocity profile: the ramps trapezoidDistance() wants, plus the duration
-  // that makes them true. Peak velocity is EXACTLY `speed` px/s on any hop long enough to reach
-  // it, and the acceleration is identical on hops that aren't — so two hops at one slider
-  // setting cruise at the same speed, which is the entire point of the setting.
-  //
-  // Deriving the duration from the ramps (rather than the other way round) is what fixes it.
-  // The old code computed duration = distance/speed and then passed wall-clock ramp FRACTIONS,
-  // but trapezoidDistance normalizes distance over duration, so its peak is
-  // 1/(1-(rampUp+rampDown)/2) x nominal: 1.6x on a short hop, 1.11x on a long one. Hops at the
-  // same setting cruised up to 44% apart.
-  function planCruise(distance, speed, rampUpMs = 900, rampDownMs = 700) {
-    const v = Math.max(speed, 1) / 1000;                  // px per ms
-    const rampDist = (v * (rampUpMs + rampDownMs)) / 2;   // area under both ramp triangles
-    if (distance <= rampDist) {
-      // Too short to reach cruise: shrink both ramps by one factor so the ship still
-      // accelerates at the standard RATE and simply tops out lower (peak = s * speed).
-      const s = Math.sqrt(Math.max(distance, 0) / Math.max(rampDist, 1e-6));
-      const span = Math.max(rampUpMs * s + rampDownMs * s, 1);
-      return {
-        duration: Math.max(span, CONFIG.minCruiseDurationMs),
-        rampUp: (rampUpMs * s) / span,
-        rampDown: (rampDownMs * s) / span,
-      };
-    }
-    const duration = rampUpMs + rampDownMs + (distance - rampDist) / v;
-    return {duration, rampUp: rampUpMs / duration, rampDown: rampDownMs / duration};
+  // Smoothstep: 0→1 with zero slope at both ends.
+  function smoothstep(value) {
+    const x = clamp(value, 0, 1);
+    return x * x * (3 - 2 * x);
   }
 
-  // Plan a whole hop as a time → distance-along-the-curve mapping, so the cruise asks one
-  // question per frame ("how far along am I at this many ms?") whether or not it boosts.
-  //
-  // Hops up to the flight window (speed x CONFIG.cruiseWindowMs, with the trigger margin) fly
-  // planCruise's trapezoid: peak velocity exactly the slider. Longer hops BURN: the ship lights
-  // its drive and covers everything but the final window on the SAME curve, accelerating from
-  // rest and decelerating smoothly back to the slider speed at the handoff, then flies the
-  // window at the slider speed and lands on the usual ramp. The burn is a cubic Hermite in
-  // time (zero velocity at ignition, exactly slider velocity at the handoff), so position and
-  // velocity are both continuous: the ship never skips. It used to — the old boost scrolled the
-  // page and moved the ship tens of thousands of pixels in one frame, which read as the ship
-  // teleporting. boostMs is capped, so the longest hop still costs a bounded amount of time.
-  function planHop(distance, speed, rampUpMs = 900, rampDownMs = 700) {
-    const v = Math.max(speed, 1) / 1000;   // px per ms
-    const windowPx = Math.max(v * CONFIG.cruiseWindowMs, CONFIG.minCruiseWindowPx);
-    if (distance <= windowPx * CONFIG.boostTriggerFactor) {
-      const {duration, rampUp, rampDown} = planCruise(distance, speed, rampUpMs, rampDownMs);
-      return {
-        duration,
-        boostMs: 0,
-        turnMs: rampUp * duration,
-        distanceAt: (ms) => distance * trapezoidDistance(ms / duration, rampUp, rampDown),
-      };
-    }
+  // ─── Hop pacing ───────────────────────────────────────────────────────────────
+  // Every hop is a chain of SMOOTHSTEP VELOCITY SEGMENTS: over a segment of T ms the speed moves
+  // from v0 to v1 as v0 + (v1 - v0) * smoothstep(t / T). Two properties make this the right
+  // primitive. Acceleration is continuous (zero at every segment boundary), so there is no kink
+  // where a ramp meets the cruise, the kind of seam the eye reads as the ship "changing gear".
+  // And the mean speed over a segment is still exactly (v0 + v1) / 2, so planning a hop stays
+  // linear arithmetic. Velocities are px per ms throughout.
+  function segmentLength(seg) {
+    return ((seg.v0 + seg.v1) / 2) * seg.T;
+  }
 
-    const burn = distance - windowPx;
-    // Average burn speed at least boostSpeedFactor x the slider, within the time bounds — and
-    // never so long that the Hermite would have to back up to meet the handoff velocity
-    // (monotonic only while burn >= v * boostMs / 3).
-    const boostMs = Math.min(
-      clamp(burn / (v * CONFIG.boostSpeedFactor), CONFIG.boostMinMs, CONFIG.boostMaxMs),
-      (3 * burn) / v);
-    const flatMs = Math.max(0, windowPx / v - rampDownMs / 2);
-    const handoff = v * boostMs;   // the Hermite's end tangent, in τ units
+  // Distance covered `ms` into one segment: the integral of the smoothstep velocity.
+  function segmentDistanceAt(seg, ms) {
+    if (seg.T <= 0) return 0;
+    const tau = clamp(ms / seg.T, 0, 1);
+    return seg.T * (seg.v0 * tau + (seg.v1 - seg.v0) * (tau * tau * tau - (tau * tau * tau * tau) / 2));
+  }
+
+  // Segments → {duration, distanceAt(ms)}. The final distance is pinned to `distance`, so
+  // float residue can never leave the ship a hair short of (or past) the link.
+  function velocityProfile(segments, distance) {
+    const live = segments.filter((seg) => seg.T > 0);
+    const starts = [];
+    let t = 0;
+    let d = 0;
+    for (const seg of live) {
+      starts.push({t, d});
+      t += seg.T;
+      d += segmentLength(seg);
+    }
+    const duration = t;
     return {
-      duration: boostMs + flatMs + rampDownMs,
-      boostMs,
-      turnMs: boostMs * 0.35,
+      duration,
       distanceAt(ms) {
-        if (ms <= boostMs) {
-          const t = clamp(ms / boostMs, 0, 1);
-          return burn * (3 * t * t - 2 * t * t * t) + handoff * (t * t * t - t * t);
-        }
-        const cruiseMs = ms - boostMs;
-        if (cruiseMs <= flatMs) return burn + v * cruiseMs;
-        const q = Math.min(cruiseMs - flatMs, rampDownMs);
-        return Math.min(distance, burn + v * flatMs + v * q - (v * q * q) / (2 * rampDownMs));
+        if (!live.length || ms >= duration) return distance;
+        if (ms <= 0) return 0;
+        let i = live.length - 1;
+        while (i > 0 && starts[i].t > ms) i -= 1;
+        return Math.min(distance, starts[i].d + segmentDistanceAt(live[i], ms - starts[i].t));
       },
     };
   }
 
-  // Trapezoid velocity profile: accel/decel ramps at each end, constant cruise between.
-  // Maps normalized time → normalized distance, so speed reads as constant without a harsh
-  // full-speed landing. Ramps may be asymmetric (a longer, more visible take-off build-up
-  // than the touchdown ease) — the caller derives them from wall-clock time so the launch
-  // surge lasts the same real duration on short and long hops alike.
-  function trapezoidDistance(progress, rampUp = 0.12, rampDown = rampUp) {
-    const p = clamp(progress, 0, 1);
-    const vPeak = 1 / (1 - (rampUp + rampDown) / 2);
-    if (p < rampUp) return (vPeak * p * p) / (2 * rampUp);
-    if (p > 1 - rampDown) {
-      const q = 1 - p;
-      return 1 - (vPeak * q * q) / (2 * rampDown);
+  // Plan one hop as a time → distance-along-the-curve mapping. The cruise asks one question per
+  // frame: how far along am I at this many ms?
+  //
+  // ONE continuous rule from the shortest hop to the longest, and duration always grows with
+  // distance. The previous planner had a cliff: hops up to a threshold flew flat at the slider
+  // speed, and one pixel past it the ship lit a minimum-1.5s burn from rest, surged to 3.5x,
+  // crawled 9s at 1x, and finished SOONER than the shorter hop. Long hops peaked at 21x the
+  // slider (86x on the slowest setting), which is the "inconsistent speed" players saw, and
+  // scrolled the page so fast that raster and lazy images could not keep up.
+  //
+  // The profile, every leg a smoothstep velocity segment:
+  //   ramp-up 0 → v · burn-up v → vb · hold vb · burn-down vb → v · approach at v · ramp-down v → 0
+  // - A hop shorter than the two ramps shrinks both by one factor and tops out below v, as before.
+  // - Up to the cruise window (v x cruiseWindowMs) the ship flies flat at EXACTLY the slider
+  //   speed: no burn, vb = v.
+  // - Longer hops burn. vb is chosen so the hop's duration grows only logarithmically past the
+  //   window (burnLogFactor), capped at burnMaxSpeedFactor x v (never below burnMinTopSpeed,
+  //   so the slowest settings still cross a long article in seconds). Each burn ramp lasts
+  //   burnRampMs x sqrt(fraction of the full speed range it swings). A ramp time LINEAR in the
+  //   swing (a fixed-thrust drive) squeezed small burns into a few frames: just past the window, a
+  //   738 → 550 px/s slow-down took 51ms, a visible lurch. Under the square root even a small burn
+  //   eases over a few hundred ms. At vb = v the hold and the approach are both at v and merge into
+  //   one flat cruise, so there is no seam at the threshold.
+  // - Every burn hands back to the slider speed for a final approach (approachMs), so the player
+  //   always watches the touchdown at their chosen pace.
+  //
+  // `rampUpMs`/`rampDownMs` are the caller's beat()-scaled launch and touchdown ramps.
+  function planHop(distance, speed, rampUpMs = 900, rampDownMs = 700) {
+    const d = Math.max(distance, 0);
+    const v = Math.max(speed, 1) / 1000;
+    const rampDist = (v * (rampUpMs + rampDownMs)) / 2;
+
+    if (d <= rampDist) {
+      // Too short to reach cruise: shrink both ramps by one factor so the ship accelerates at
+      // the standard rate and simply tops out lower (peak = s * v).
+      const s = Math.sqrt(d / Math.max(rampDist, 1e-6));
+      let up = rampUpMs * s;
+      let down = rampDownMs * s;
+      let peak = v * s;
+      const span = up + down;
+      if (span < CONFIG.minCruiseDurationMs) {
+        // Degenerate hop (the link is under the ship): stretch to the floor, same distance.
+        up = (CONFIG.minCruiseDurationMs * rampUpMs) / (rampUpMs + rampDownMs);
+        down = CONFIG.minCruiseDurationMs - up;
+        peak = (2 * d) / CONFIG.minCruiseDurationMs;
+      }
+      const profile = velocityProfile([{T: up, v0: 0, v1: peak}, {T: down, v0: peak, v1: 0}], d);
+      return {...profile, turnMs: up, burnStartMs: 0, burnEndMs: 0, peakSpeed: peak * 1000};
     }
-    return vPeak * (p - rampUp / 2);
+
+    const windowPx = Math.max(v * CONFIG.cruiseWindowMs, CONFIG.minCruiseWindowPx);
+    const threshold = rampDist + windowPx;
+    if (d <= threshold) {
+      const profile = velocityProfile([
+        {T: rampUpMs, v0: 0, v1: v},
+        {T: (d - rampDist) / v, v0: v, v1: v},
+        {T: rampDownMs, v0: v, v1: 0},
+      ], d);
+      return {...profile, turnMs: rampUpMs, burnStartMs: 0, burnEndMs: 0, peakSpeed: v * 1000};
+    }
+
+    // Burn. Everything not spent on the two ramps and the final approach is the burn block.
+    const approachPx = Math.min(v * CONFIG.approachMs, windowPx);
+    const vmax = Math.max(v * CONFIG.burnMaxSpeedFactor, CONFIG.burnMinTopSpeed / 1000);
+    const rampMs = (vb) => CONFIG.burnRampMs * Math.sqrt(Math.max(0, vb - v) / (vmax - v));
+    const blockPx = d - rampDist - approachPx;
+    const holdPx = (vb) => blockPx - (v + vb) * rampMs(vb);   // both burn ramps' distance
+    const durationAt = (vb) =>
+      rampUpMs + rampDownMs + approachPx / v + 2 * rampMs(vb) + holdPx(vb) / vb;
+    const target = rampUpMs + rampDownMs + windowPx / v +
+      CONFIG.cruiseWindowMs * CONFIG.burnLogFactor * Math.log(1 + (d - threshold) / windowPx);
+
+    // The fastest vb whose ramps still fit the block (hold >= 0). The hold shrinks as vb grows,
+    // and on [v, that] the duration strictly decreases in vb (d/dvb = -rampMs/(2vb) - hold/vb²),
+    // so both bisections are well posed.
+    let hi = vmax;
+    if (holdPx(hi) < 0) {
+      let lo = v;
+      for (let i = 0; i < 48; i += 1) {
+        const mid = (lo + hi) / 2;
+        if (holdPx(mid) < 0) hi = mid;
+        else lo = mid;
+      }
+      hi = lo;
+    }
+    let vb = hi;
+    if (durationAt(hi) < target) {
+      let lo = v;
+      for (let i = 0; i < 48; i += 1) {
+        const mid = (lo + hi) / 2;
+        if (durationAt(mid) > target) lo = mid;
+        else hi = mid;
+      }
+      vb = hi;
+    }
+
+    const burnMs = rampMs(vb);
+    const holdMs = Math.max(0, holdPx(vb)) / vb;
+    const profile = velocityProfile([
+      {T: rampUpMs, v0: 0, v1: v},
+      {T: burnMs, v0: v, v1: vb},
+      {T: holdMs, v0: vb, v1: vb},
+      {T: burnMs, v0: vb, v1: v},
+      {T: approachPx / v, v0: v, v1: v},
+      {T: rampDownMs, v0: v, v1: 0},
+    ], d);
+    return {
+      ...profile,
+      turnMs: rampUpMs,
+      burnStartMs: rampUpMs,
+      burnEndMs: rampUpMs + 2 * burnMs + holdMs,
+      peakSpeed: vb * 1000,
+    };
   }

@@ -12,6 +12,10 @@
     _paletteKey: '',
     _rampBuckets: null,
     _flareSprite: null,
+    // rgba() strings per (bucket, alpha step), filled lazily and dropped with the palette: the
+    // ribbon strokes ~360 segments a frame, and formatting a fresh color string (plus toFixed)
+    // for each one was pure per-frame garbage.
+    _styles: [],
 
     init() {
       const canvas = document.createElement('canvas');
@@ -127,6 +131,7 @@
         buckets.push(age < 0.5 ? mix(core, mid, age / 0.5) : mix(mid, tail, (age - 0.5) / 0.5));
       }
       Trail._rampBuckets = buckets;
+      Trail._styles = [];
 
       // Nozzle flare, drawn once into an offscreen sprite (36×36 CSS px at device resolution)
       // instead of a createRadialGradient per frame.
@@ -142,6 +147,19 @@
       sctx.fillStyle = flare;
       sctx.fillRect(0, 0, sprite.width, sprite.height);
       Trail._flareSprite = sprite;
+    },
+
+    // Alpha is quantized to 1/200 steps, below what the additive blend can show.
+    _style(bucket, alpha) {
+      const q = Math.round(alpha * 200);
+      const key = bucket * 201 + q;
+      let style = Trail._styles[key];
+      if (style === undefined) {
+        const c = Trail._rampBuckets[bucket];
+        style = `rgba(${c.r},${c.g},${c.b},${(q / 200).toFixed(3)})`;
+        Trail._styles[key] = style;
+      }
+      return style;
     },
 
     // Runs in the shared FxLoop's DRAW phase — after every mover has had its turn, so the
@@ -173,8 +191,6 @@
       sparks.length = w;
 
       Trail._refreshPalette();
-      const buckets = Trail._rampBuckets;
-      const core = buckets[0];
 
       const hasRibbon = pts.length > 1;
       if (hasRibbon || sparks.length) {
@@ -200,9 +216,8 @@
               const e = 1 - age;
               const alpha = e * e * alphaScale;
               if (alpha < 0.02) continue;
-              const c = buckets[Math.min(47, Math.max(0, Math.round(age * 47)))];
               ctx.lineWidth = (1 + e * e * 8) * widthBoost;
-              ctx.strokeStyle = `rgba(${c.r},${c.g},${c.b},${alpha.toFixed(3)})`;
+              ctx.strokeStyle = Trail._style(Math.min(47, Math.max(0, Math.round(age * 47))), alpha);
               ctx.beginPath();
               ctx.moveTo(pts[i - 1].x - sx, pts[i - 1].y - sy);
               ctx.lineTo(b.x - sx, b.y - sy);
@@ -222,7 +237,7 @@
           if (e * 0.9 < 0.02) continue;
           const px = s.x + s.vx * (now - s.t) * 0.06 - sx;
           const py = s.y + s.vy * (now - s.t) * 0.06 - sy;
-          ctx.fillStyle = `rgba(${core.r},${core.g},${core.b},${(e * 0.9).toFixed(3)})`;
+          ctx.fillStyle = Trail._style(0, Math.min(1, e * 0.9));
           ctx.beginPath();
           ctx.arc(px, py, 0.6 + e * 1.4, 0, Math.PI * 2);
           ctx.fill();

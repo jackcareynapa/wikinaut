@@ -33,6 +33,7 @@ engine/routing.js
 engine/titles.js
 engine/storage.js
 engine/session-cache.js
+engine/prefetch.js
 
 fx/portal.js
 ui/dock.js

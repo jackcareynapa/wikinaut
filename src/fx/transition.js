@@ -119,18 +119,26 @@
         Figure.pose('look');
         return;
       }
-      Transition.renderHyperspace(anchor, 'arrive');
+      const token = Transition.renderHyperspace(anchor, 'arrive');
       Figure.show();
       Figure.pose('warp-in');
-      // The ship drops out of warp first (its own stretch is calc(300ms * tempo)), but the
-      // field must play its FULL calc(jumpDurationMs * tempo) — clearing the layer at 0.7 of
-      // that killed every arrival animation 30% in and the whole field popped out.
+      // The ship drops out of warp first (its own stretch is calc(300ms * tempo)); once it has,
+      // resolve, so the cruise pulls away from rest while the field fades behind it rather than
+      // after it. The field must still play its FULL calc(jumpDurationMs * tempo): clearing the
+      // layer at 0.7 of that killed every arrival animation 30% in and the whole field popped
+      // out. So the layer is cleared on a timer at the full length, and only if no newer field
+      // (a departure on a very short hop, an emergency warp) has taken the layer since.
       await sleep(beat(CONFIG.jumpDurationMs * 0.7));
       Figure.pose('look');
-      await sleep(beat(CONFIG.jumpDurationMs * 0.3));
-      dom.ripLayer.dataset.open = 'false';
-      dom.ripLayer.replaceChildren();
+      window.setTimeout(() => {
+        if (Transition._fieldToken !== token) return;
+        dom.ripLayer.dataset.open = 'false';
+        dom.ripLayer.replaceChildren();
+      }, beat(CONFIG.jumpDurationMs * 0.3));
     },
+
+    // Bumped by every field render: a deferred clear only clears the field it was scheduled for.
+    _fieldToken: 0,
 
     // The jump slit sits exactly where the ship sits — Figure.targetAtRect owns that identity,
     // so a viewport-edge clamp can never split the ship from its own hyperspace.
@@ -142,6 +150,7 @@
     // Lightspeed field at the slit. mode 'depart' streaks fly outward; 'arrive' streaks
     // collapse inward. Streaks radiate in every direction from the jump point.
     renderHyperspace(anchor, mode = 'depart') {
+      Transition._fieldToken += 1;
       dom.ripLayer.replaceChildren();
       dom.ripLayer.dataset.open = 'true';
       dom.ripLayer.style.setProperty('--wn-slit-x', `${Math.round(anchor.slitX)}px`);
@@ -182,6 +191,7 @@
       core.dataset.mode = mode;
 
       dom.ripLayer.append(tunnel, warp, ring, flash, core);
+      return Transition._fieldToken;
     },
 
     // A shorter, amber-tinted warp for the degraded "couldn't find the link, jumping by
@@ -189,6 +199,7 @@
     // distinct (amber, no chromatic split) so the player can tell a degraded jump from a
     // normal one. Anchored at the ship's current position since there's no link to anchor to.
     renderEmergencyWarp(anchor) {
+      Transition._fieldToken += 1;
       dom.ripLayer.replaceChildren();
       dom.ripLayer.dataset.open = 'true';
       dom.ripLayer.style.setProperty('--wn-slit-x', `${Math.round(anchor.slitX)}px`);

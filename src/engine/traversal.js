@@ -45,8 +45,22 @@
         // from surfacing as an unhandled rejection if resume() throws before the await.
         const arrivePromise = state.entry ? Transition.arrive(state.entry) : null;
         if (nextTitle) setStatus(`Scanning for ${nextTitle}…`);
+        // On the launch page beginWalk already scanned for this hop during the countdown, so the
+        // ship can fly the moment it clears the pad instead of hovering through a scan.
+        const prescan = runtime.prescan;
+        runtime.prescan = null;
         const scanPromise = nextTitle
-          ? Traversal._locateNextLink(nextTitle).catch((error) => {
+          ? (prescan && Titles.same(prescan.title, nextTitle)
+            ? prescan.promise
+            : Traversal._locateNextLink(nextTitle, {
+              onReveal: () => setStatus(`Uncovering the route to ${nextTitle}…`),
+            })
+          ).then((found) => {
+            // The next article's HTML downloads while this hop is flown, so the jump's
+            // navigation is served from the prefetch instead of waiting on the network.
+            if (found.link) Prefetch.document(found.link.href);
+            return found;
+          }).catch((error) => {
               console.warn('[Wikinaut] wn/scan-failed', error);
               return {link: null, aliases: [], candidateCount: 0};
             })
@@ -147,7 +161,9 @@
     // miss pull the redirect aliases (session-cached — see Routing.fetchRedirectAliases) and
     // rescan, then finally try revealing a collapsed container. Returns the scanned candidate
     // count so the caller's link-missing diagnostics don't pay a second full-page scan.
-    async _locateNextLink(nextTitle) {
+    // `onReveal` narrates the slow path; the countdown's pre-scan passes none, so it never
+    // overwrites the countdown status.
+    async _locateNextLink(nextTitle, {onReveal = null} = {}) {
       let aliases = [];
       let candidates = Links.candidates(nextTitle);
       let link = Links.pickFrom(candidates);
@@ -167,7 +183,7 @@
         // any container hiding it and try again before falling back to a URL jump.
         const revealed = Links.reveal(nextTitle, aliases);
         if (revealed) {
-          setStatus(`Uncovering the route to ${nextTitle}…`);
+          if (onReveal) onReveal();
           link = Links.locate(nextTitle, aliases) || revealed;
         }
       }
@@ -298,22 +314,23 @@
       const planned = targetDoc();
       const {p0, p1, p2, p3} = buildFlightPath(start, planned, runtime.figureAngle);
       const lut = buildArcLengthLut(p0, p1, p2, p3);
-      // Peak velocity is exactly `speed` px/s on every hop the ship flies under its own power —
-      // planCruise derives the duration FROM the ramps so the trapezoid profile and the clock
-      // cannot disagree — and a hop too long for that burns continuously up the same curve,
-      // then hands off to exactly that speed for the final window (planHop). The ramps are
-      // wall-clock (a long flight never leaps to cruise in its first frames) and beat()-scaled,
-      // so the launch surge tracks the speed setting too.
+      // One continuous velocity profile per hop (planHop): flat at exactly `speed` px/s up to the
+      // cruise window, and past it a smooth burn above that speed which hands back to `speed` for
+      // the final approach. The ramps are wall-clock and beat()-scaled, so the launch surge tracks
+      // the speed setting too.
       const hop = planHop(lut.total, speed, beat(900), beat(700));
       const {duration} = hop;
       if (duration >= CONFIG.maxCruiseDurationMs) {
         console.warn('[Wikinaut] wn/cruise-runaway', {distance: lut.total, speed, duration});
       }
-      let burning = hop.boostMs > 0;
-      if (burning) Traversal.igniteBoost();
+      // The torch lights when the ship actually accelerates past cruise speed, and goes out when it
+      // is back down to it: not at hop start, where the ship is still pulling away from rest. A
+      // burn barely above cruise speed keeps the cruise flame; the long torch would overstate it.
+      let burn = hop.peakSpeed >= speed * CONFIG.burnPoseFactor ? 'pending' : 'none';
       const lockMs = beat(900);
       const startScroll = window.scrollY;
       const startAngle = runtime.figureAngle;
+      const v = speed / 1000;
       // Comfort band the camera must keep the ship inside while it eases into lock — the ship
       // may surge ahead of the camera at launch, but never out of frame. The band edges ease
       // in from wherever the ship starts (it can legally sit slightly outside the band on the
@@ -333,6 +350,18 @@
       let lastNow = null;
       let maxScroll = maxScrollNow();
       const generation = runtime.flightGeneration;
+
+      // Camera lock as a DECAYING OFFSET from the follow line, not a lerp toward it. The lerp
+      // (lerp(startScroll, follow, lockT) with a linear lockT) moved the page at
+      // v + (follow - startScroll) / lockMs: about 2x the ship's speed on a typical hop, then
+      // halved in ONE frame when the lock completed, a lurch 0.9s into every hop. Here the offset
+      // the ship starts with eases out on a smoothstep: the camera starts from rest, the ship
+      // glides to the comfort line at a pace independent of its own speed, and the scroll
+      // velocity is continuous throughout.
+      const offset0 = startScroll - clamp(start.y + half - restLineY, 0, maxScroll);
+      let prevCamera = startScroll;
+      let prevY = start.y;
+      let prevOffset = offset0;
 
       await animate(duration, (progress, now) => {
         // A flight that has already been torn down (an error path ran resume()'s finally while
@@ -360,8 +389,11 @@
 
         // Constant perceived speed: the hop's distance profile → arc-length LUT → t.
         const elapsed = progress * duration;
-        if (burning && elapsed >= hop.boostMs) {
-          burning = false;
+        if (burn === 'pending' && elapsed >= hop.burnStartMs) {
+          burn = 'on';
+          Traversal.igniteBoost();
+        } else if (burn === 'on' && elapsed >= hop.burnEndMs) {
+          burn = 'done';
           Figure.pose('walking');   // burn over: back to the cruise flame for the approach
         }
         const t = lut.tForDistance(hop.distanceAt(elapsed));
@@ -377,16 +409,23 @@
         if (Math.hypot(dx, dy) > 1e-3) angle = (Math.atan2(dy, dx) * 180) / Math.PI;
         if (elapsed < hop.turnMs) angle = lerpAngle(startAngle, angle, elapsed / hop.turnMs);
 
-        // Camera: scroll so the ship rides the comfort line. Eases into lock over the first
-        // ~0.9s of real time (no jump at launch, and no seconds-long lag on slow hops), then
-        // tracks exactly. The frame guard clamps the reel-in so the ship's center can never
-        // leave [frameTop, frameBottom]; the document-edge clamp is applied last and wins —
-        // near the edges the ship traverses the viewport instead.
+        // Camera: scroll so the ship rides the comfort line, with the starting offset easing out
+        // over the first ~0.9s of real time (see offset0), then tracking exactly. The frame guard
+        // clamps the reel-in so the ship's center can never leave [frameTop, frameBottom]; the
+        // document-edge clamp is applied last and wins — near the edges the ship traverses the
+        // viewport instead.
         const follow = clamp(y + half - restLineY, 0, maxScroll);
         const lockT = Math.min(1, elapsed / lockMs);
+        const offset = offset0 * (1 - smoothstep(lockT));
         const guardBottom = lerp(Math.max(startCenterY, frameBottom), frameBottom, lockT);
         const guardTop = lerp(Math.min(startCenterY, frameTop), frameTop, lockT);
-        let camera = lerp(startScroll, follow, lockT);
+        let camera = follow + offset;
+        // Catch-up limit. The camera may move as far as the ship and the easing offset moved it
+        // this frame, plus half the cruise speed. Otherwise a lazily-grown document (maxScroll
+        // jumps while the camera is pinned at the bottom) releases the clamp and the page snaps
+        // hundreds of px in one frame. The frame guard below still overrides it.
+        const allowed = Math.abs(y - prevY) + Math.abs(offset - prevOffset) + 0.5 * v * dt + 1;
+        camera = clamp(camera, prevCamera - allowed, prevCamera + allowed);
         camera = clamp(camera, y + half - guardBottom, y + half - guardTop);
         camera = clamp(camera, 0, maxScroll);
         // Preserve horizontal scroll (scrollTo(0, …) yanked wide tables back to the left every
@@ -400,6 +439,9 @@
         // (ship placement, then Trail's own, then Trail._draw's) interleaved with style writes.
         const scrollX = window.scrollX;
         const scrollY = window.scrollY;
+        prevCamera = scrollY;
+        prevY = y;
+        prevOffset = offset;
         // Heading and position in a single transform write (setAngle would have made it two).
         Figure.place(x - scrollX, y - scrollY, angle);
         // Document coords straight through — the cruise already has them.
@@ -411,11 +453,12 @@
       Figure.pose('look');
     },
 
-    // Ignition for a hop too long to fly whole (planHop decides; the cruise flies the burn).
-    // Compressing such hops into a fixed time ceiling was the original behaviour, and it
-    // silently overrode the speed setting; skipping the ship up the path was the next one, and
-    // it scrolled the page and moved the ship tens of thousands of pixels in ONE frame, which
-    // players read as a glitchy teleport. The burn is continuous flight on the same curve.
+    // Ignition for a hop long enough to burn (planHop decides; the cruise flies the burn and
+    // calls this when the ship starts accelerating past cruise speed). Compressing such hops into
+    // a fixed time ceiling was the original behaviour, and it silently overrode the speed
+    // setting; skipping the ship up the path was the next one, and it scrolled the page and moved
+    // the ship tens of thousands of pixels in ONE frame, which players read as a glitchy
+    // teleport. The burn is continuous flight on the same curve.
     //
     // It must not LOOK like the hyperspace jump either: the boost once drew a ring + core into
     // dom.ripLayer with the jump's own elements, so it read as the ship jumping pages seconds

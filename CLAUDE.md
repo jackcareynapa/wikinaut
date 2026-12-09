@@ -47,7 +47,7 @@ scripts/          buildDatabase.sh and friends: download and process Wikipedia d
                   SQLite; build_csr_graph.py (SQLite links to CSR arrays), benchmark_paths.py;
                   build_userscript.py assembles the frontend from src/
 src/              Userscript SOURCE, split by layer: ui/ (console, autocomplete, chart flow),
-                  engine/ (routing, titles, storage, links, traversal), fx/ (ship, trail,
+                  engine/ (routing, titles, storage, links, traversal, prefetch), fx/ (ship, trail,
                   star map, hyperspace), util/ (net, geom, anim, color, text), plus config.js,
                   styles.js (the CSS literal), state.js, init.js, and manifest.txt (build order)
 sql/              SQLite table schemas
@@ -201,36 +201,55 @@ names, exactly as when it was one file. Consequences worth knowing:
   Some internal identifiers keep pre-theme names (e.g. `Figure`, `walkTo`); they're
   invisible to the player.
 - **The cruise is document-space.** `Traversal.cruiseToLink` plans one cubic Bézier per hop in
-  document coordinates; the page scroll is the camera (time-based lock plus a hard frame guard
-  so the ship can never leave the viewport). Re-measure the target and the scroll ceiling as the
-  flight runs: lazy images resolve *because* the cruise scrolls, so both drift.
-- **Pacing: cap the flown distance, never the duration.** `planCruise` (`util/anim.js`) derives
-  the hop duration *from* the ramps, so the trapezoid's peak velocity is exactly the slider's
-  px/s on every hop; deriving it the other way round (duration = distance/speed, then wall-clock
-  ramp fractions) made short hops cruise 1.6x nominal and long ones 1.11x. Hops too long to fly
-  whole BOOST: `planHop` burns continuously up the SAME curve (a cubic Hermite in time, zero
-  velocity at ignition, exactly the slider speed at the handoff) and then flies the final
-  `CONFIG.cruiseWindowMs` window at the slider speed. `CONFIG.maxCruiseDurationMs` is now only a
-  runaway guard that warns; do not reintroduce a duration cap as a pacing knob — it silently
-  overrides the player's slider, which is exactly the bug this replaced.
-- **The boost must never skip.** It used to scroll the page and move the ship straight to the
-  window's start in ONE frame — 35,000-43,000px on a tall article — which players reported as
-  the ship glitching and teleporting (and it dumped a whole screen of lazy-loaded content on the
-  next frame). Any pacing change must keep the ship's document position continuous frame to
-  frame; `planHop` stays monotonic only while the burn is at least `v * boostMs / 3`, which the
-  trigger margin guarantees.
-- **The boost is the ship's drive, not a jump — keep it off the jump layer.** The boost
+  document coordinates; the page scroll is the camera (a smoothstep-decaying offset from the
+  comfort line, a per-frame catch-up limit, and a hard frame guard so the ship can never leave
+  the viewport). The page scroll is what players read as the ship's speed, so keep the camera's
+  VELOCITY continuous too: the old `lerp(startScroll, follow, lockT)` lock scrolled at ~2x the
+  ship and halved in one frame 0.9s into every hop. Re-measure the target and the scroll ceiling
+  as the flight runs: lazy images resolve *because* the cruise scrolls, so both drift.
+- **Pacing: one continuous velocity profile per hop, never a duration cap.** `planHop`
+  (`util/anim.js`) chains smoothstep velocity segments (acceleration continuous, mean speed
+  `(v0+v1)/2`): ramp-up, burn-up, hold, burn-down, approach, ramp-down. Up to
+  `CONFIG.cruiseWindowMs` the hop flies flat at EXACTLY the slider speed. Past it the ship BURNS
+  above the slider speed, chosen so duration grows logarithmically with distance
+  (`burnLogFactor`, capped at `burnMaxSpeedFactor` x but never below `burnMinTopSpeed`) and hands back to the slider speed for the
+  final `approachMs`. The burn's top speed starts at the slider speed at the threshold, so there
+  is no cliff. The previous planner had one: a 7,000px hop finished sooner than a 6,900px one,
+  and long hops peaked at 21x (86x on the slowest setting). Burn ramps last
+  `burnRampMs x sqrt(swing fraction)`; a ramp linear in the swing crushed small burns into a
+  few frames. `CONFIG.maxCruiseDurationMs` is only a runaway guard that warns; do not
+  reintroduce a duration cap as a pacing knob. It silently overrides the player's slider.
+  Check any pacing change for monotonic duration, exact endpoint, and per-frame velocity
+  continuity across 50 to 120k px at several speeds before flying it.
+- **The burn must never skip.** The original boost scrolled the page and moved the ship to the
+  window's start in ONE frame (35,000-43,000px on a tall article), which players reported as
+  the ship glitching and teleporting. Any pacing change must keep the ship's document position
+  AND velocity continuous frame to frame.
+- **The burn is the ship's drive, not a jump — keep it off the jump layer.** The boost
   originally drew a ring + core into `dom.ripLayer` using the hyperspace jump's own elements, so
   players read a mid-flight burn as the ship jumping pages seconds after Launch. It is drawn
   with the ship's own vocabulary only (`data-pose="boost"`, its long torch, `Trail.burst` at
-  ignition); `dom.ripLayer` belongs solely to `tearThrough` and `renderEmergencyWarp`. It also
-  needs a real margin before it fires: `CONFIG.boostTriggerFactor`.
+  ignition), lit at `hop.burnStartMs` and only for burns of at least `burnPoseFactor` x the
+  slider speed; `dom.ripLayer` belongs solely to `tearThrough`, `arrive` and
+  `renderEmergencyWarp`.
+- **The launch hands off at rest, with the scan already done.** `beginWalk` scans for the first
+  hop during the countdown (`runtime.prescan`, consumed by `resume()`), and the liftoff climb
+  eases in and out to a hover. The cruise then pulls away from rest and its `turnMs` heading ease
+  pivots the nose. An ease-in climb ended at ~2x cruise speed, stopped dead over a scan, and
+  restarted from zero.
 - **A jump's JS holds must outlast its CSS.** Every warp keyframe runs
   `calc(CONFIG.jumpDurationMs * var(--wn-tempo))`, and `@keyframes wikinaut-flash` (both
   `.wikinaut-flash` and `.wikinaut-warp-core`) puts its whole white-out at `100%` on an `ease-in`
-  curve — so returning early doesn't shorten the effect, it deletes it. `tearThrough` and
-  `arrive` each hold the full `beat(CONFIG.jumpDurationMs)`. `Traversal._jumpThrough`'s watchdog
-  races `tearThrough` and is sized off the same constant: change one, change both.
+  curve — so CLEARING the layer early doesn't shorten the effect, it deletes it. `tearThrough`
+  holds the full `beat(CONFIG.jumpDurationMs)` before navigating. `arrive` resolves at 0.7 of it
+  (once the ship is out of warp, so the cruise can pull away while the field fades) but clears
+  the layer only at the full length, on a timer guarded by `Transition._fieldToken`.
+  `Traversal._jumpThrough`'s watchdog races `tearThrough` and is sized off the same constant:
+  change one, change both.
+- **The next article is prefetched during the hop.** As soon as the scan finds the link,
+  `Prefetch.document(link.href)` (`engine/prefetch.js`) adds speculation-rules prefetch (or a
+  `<link rel=prefetch>` fallback), so the jump's navigation skips the network. Prefetch only:
+  a PRERENDERED article would run this userscript in the hidden page.
 - **Every flight is abortable, so every new await in it needs an exit.** In flight
   (`inFlight()`: countdown, launching, flying) the input is read-only, Chart is off, and the
   Launch key is **Abort** (`syncFlightControls`, driven by `Phase.set`). `Traversal.abort()` sets

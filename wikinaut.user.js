@@ -30,7 +30,7 @@
   /**
    * Tuning:
    * - walkingPixelsPerSecond: default flight pace (overridable via settings drawer). This is a
-   *   true px/s cruise velocity — see planCruise — and it also sets the beat tempo for every
+   *   true px/s cruise velocity — see planHop — and it also sets the beat tempo for every
    *   cinematic hold in a flight via Settings.tempo()/beat().
    * - jumpDurationMs: how long the hyperspace jump plays before navigation. Scaled at runtime
    *   by --wn-tempo on the CSS side and by beat() on the JS side, so the two stay in step.
@@ -63,34 +63,29 @@
     aliasCacheMax: 40,
     figureSize: 56,
     minCruiseDurationMs: 180,   // degenerate-hop floor only (target already under the ship)
-    // The flight window: how long the ship may cruise under its own power before the hop is
-    // too long to fly whole. Beyond `speed x cruiseWindowMs` (with the margin below) the ship
-    // BOOSTS — it lights its drive and burns up the flight path, continuously, at many times
-    // the slider speed (see planHop) — and then flies the final window at exactly the
-    // slider speed. Capping the flown DISTANCE this way keeps every
-    // hop's visible approach at the same pace; the old fixed 12s duration cap did the
-    // opposite, silently compressing long hops and overriding the slider (it bit at 6600px
-    // on the default setting, which is routine on a tall article).
-    cruiseWindowMs: 9000,
-    minCruiseWindowPx: 1200,    // …but never boost the ship closer in than this, so even the
-                                // slowest setting gets a real approach (and its flights then
-                                // run past cruiseWindowMs — which is what 100 px/s means)
-    // How much longer than the flown window a hop must be before the ship boosts at all.
-    // The trigger and the window used to be the SAME number, so a hop one pixel over the
-    // window played the entire boost flourish in order to skip one pixel — and on a tall
-    // article that is most hops, which is why the burn read as a hyperspace jump firing
-    // seconds after Launch. (The burn is continuous now, but the margin also keeps it
-    // monotonic — see planHop.) A FACTOR rather than an absolute margin, so the longest
-    // un-boosted flight stays bounded at ~cruiseWindowMs x this at every slider setting.
-    boostTriggerFactor: 1.4,
-    boostBurstCount: 14,        // embers thrown off the nozzle at boost ignition
-    // The burn itself (planHop): a continuous flight up the same curve, never a skip. Its
-    // average speed is at least boostSpeedFactor x the slider, and it lasts between these
-    // bounds, so a 40,000px hop still reaches its final approach in a few seconds.
-    boostSpeedFactor: 10,
-    boostMinMs: 1500,
-    boostMaxMs: 4500,
-    maxCruiseDurationMs: 60000, // runaway guard ONLY; planCruise + the window keep flights far
+    // Hop pacing (see planHop). Up to `speed x cruiseWindowMs` the ship cruises at EXACTLY the
+    // slider speed. Past that it BURNS: it accelerates smoothly above the slider speed, holds,
+    // and slows back to the slider speed for a final approach of approachMs, all on the same
+    // curve. The burn's top speed grows continuously with distance (there is no threshold where
+    // it switches on all at once), so a hop's duration always grows with its length. The old
+    // threshold cliff made a 7,000px hop finish sooner than a 6,900px one.
+    cruiseWindowMs: 5000,
+    minCruiseWindowPx: 1200,    // …but never burn the ship closer in than this, so even the
+                                // slowest setting gets a real approach
+    approachMs: 2500,           // the final stretch of a burned hop, flown at the slider speed
+    // How fast a burned hop's duration grows with distance: past the window the target duration
+    // grows by cruiseWindowMs x this x ln(1 + extra / window). Smaller = shorter long hops at a
+    // higher peak speed.
+    burnLogFactor: 0.3,
+    burnMaxSpeedFactor: 12,     // the burn's top speed: this x the slider speed…
+    burnMinTopSpeed: 4000,      // …but never below this many px/s, or the slowest settings
+                                // (12 x 150 = 1,800 px/s) took over 30s to cross a long article
+    burnRampMs: 1500,           // time to swing from slider speed to the full burn speed; partial
+                                // burns take burnRampMs x sqrt(fraction of the swing), so even a
+                                // small burn eases over a few hundred ms
+    burnPoseFactor: 1.5,        // show the boost torch only for burns at least this x the slider
+    boostBurstCount: 14,        // embers thrown off the nozzle at burn ignition
+    maxCruiseDurationMs: 60000, // runaway guard ONLY; planHop keeps flights far
                                 // below it, so if this ever bites it is a bug (it warns)
     jumpDurationMs: 700,  // every warp CSS animation interpolates this, so all FX rescale together
     autocompleteLimit: 6,
@@ -1344,6 +1339,9 @@
     // bail when it moves, so a tween that outlives its flight — an error path tore the flight
     // down while a cruise was mid-air — stops scrolling the document and moving the ship.
     flightGeneration: 0,
+    // {title, promise} of the first hop's link scan, started by beginWalk during the countdown
+    // and consumed (then cleared) by resume(). Null at every other time.
+    prescan: null,
   };
 
   // Thrown by a frame callback whose flight has already been torn down. animate() rejects with
@@ -1659,6 +1657,10 @@
     _paletteKey: '',
     _rampBuckets: null,
     _flareSprite: null,
+    // rgba() strings per (bucket, alpha step), filled lazily and dropped with the palette: the
+    // ribbon strokes ~360 segments a frame, and formatting a fresh color string (plus toFixed)
+    // for each one was pure per-frame garbage.
+    _styles: [],
 
     init() {
       const canvas = document.createElement('canvas');
@@ -1774,6 +1776,7 @@
         buckets.push(age < 0.5 ? mix(core, mid, age / 0.5) : mix(mid, tail, (age - 0.5) / 0.5));
       }
       Trail._rampBuckets = buckets;
+      Trail._styles = [];
 
       // Nozzle flare, drawn once into an offscreen sprite (36×36 CSS px at device resolution)
       // instead of a createRadialGradient per frame.
@@ -1789,6 +1792,19 @@
       sctx.fillStyle = flare;
       sctx.fillRect(0, 0, sprite.width, sprite.height);
       Trail._flareSprite = sprite;
+    },
+
+    // Alpha is quantized to 1/200 steps, below what the additive blend can show.
+    _style(bucket, alpha) {
+      const q = Math.round(alpha * 200);
+      const key = bucket * 201 + q;
+      let style = Trail._styles[key];
+      if (style === undefined) {
+        const c = Trail._rampBuckets[bucket];
+        style = `rgba(${c.r},${c.g},${c.b},${(q / 200).toFixed(3)})`;
+        Trail._styles[key] = style;
+      }
+      return style;
     },
 
     // Runs in the shared FxLoop's DRAW phase — after every mover has had its turn, so the
@@ -1820,8 +1836,6 @@
       sparks.length = w;
 
       Trail._refreshPalette();
-      const buckets = Trail._rampBuckets;
-      const core = buckets[0];
 
       const hasRibbon = pts.length > 1;
       if (hasRibbon || sparks.length) {
@@ -1847,9 +1861,8 @@
               const e = 1 - age;
               const alpha = e * e * alphaScale;
               if (alpha < 0.02) continue;
-              const c = buckets[Math.min(47, Math.max(0, Math.round(age * 47)))];
               ctx.lineWidth = (1 + e * e * 8) * widthBoost;
-              ctx.strokeStyle = `rgba(${c.r},${c.g},${c.b},${alpha.toFixed(3)})`;
+              ctx.strokeStyle = Trail._style(Math.min(47, Math.max(0, Math.round(age * 47))), alpha);
               ctx.beginPath();
               ctx.moveTo(pts[i - 1].x - sx, pts[i - 1].y - sy);
               ctx.lineTo(b.x - sx, b.y - sy);
@@ -1869,7 +1882,7 @@
           if (e * 0.9 < 0.02) continue;
           const px = s.x + s.vx * (now - s.t) * 0.06 - sx;
           const py = s.y + s.vy * (now - s.t) * 0.06 - sy;
-          ctx.fillStyle = `rgba(${core.r},${core.g},${core.b},${(e * 0.9).toFixed(3)})`;
+          ctx.fillStyle = Trail._style(0, Math.min(1, e * 0.9));
           ctx.beginPath();
           ctx.arc(px, py, 0.6 + e * 1.4, 0, Math.PI * 2);
           ctx.fill();
@@ -2876,10 +2889,26 @@
     Storage.saveRoute(route, {active: true, currentIndex});
     dom.beginButton.disabled = true;
 
-    // Warm the alias cache for the first hop through the countdown, so the origin page's
-    // own link scan never waits on the network even when the title needs a redirect alias.
+    // Scan for the first hop's link DURING the countdown (it is ~2.5s of otherwise idle time),
+    // so resume() can fly the moment the ship clears the pad. Scanning after liftoff left the
+    // ship hanging over the console while the page was searched. resume() picks this up through
+    // runtime.prescan; it also warms the alias cache, and the prefetch of the next article
+    // starts as soon as the link is known.
     const firstHop = route[currentIndex + 1];
-    if (firstHop) Routing.fetchRedirectAliases(firstHop).catch(() => {});
+    runtime.prescan = firstHop
+      ? {
+        title: firstHop,
+        promise: Traversal._locateNextLink(firstHop)
+          .then((found) => {
+            if (found.link) Prefetch.document(found.link.href);
+            return found;
+          })
+          .catch((error) => {
+            console.warn('[Wikinaut] wn/scan-failed', error);
+            return {link: null, aliases: [], candidateCount: 0};
+          }),
+      }
+      : null;
 
     // The launch sequence (countdown + gantry + lift-off) plays only here, on the origin
     // page. resume() then continues the flight; the first hop skips the dock-exit because
@@ -2905,6 +2934,7 @@
       await LaunchSequence.liftoff(reduce);
       Traversal.checkpoint();
     } catch (error) {
+      runtime.prescan = null;
       if (error instanceof FlightAbandoned) {
         Traversal.settleAbort();
         return;
@@ -3223,6 +3253,54 @@
     },
   };
 
+  // ─── Prefetch (next article) ─────────────────────────────────────────────────
+  // The jump's navigation used to start its network fetch only at link.click(), so every page
+  // change paid a full round trip for the next article's HTML after the hyperspace flash. The
+  // link to the next hop is known seconds before the jump (right after the scan), so download
+  // the document while the ship is still cruising and let the navigation take it from the
+  // prefetch cache.
+  //
+  // Speculation rules where the browser has them (Chromium): their prefetch is used by the very
+  // navigation it names, whatever Wikipedia's `max-age=0` cache headers say, and Wikipedia's
+  // CSP allows the inline rules ('unsafe-inline' in script-src). Elsewhere a plain
+  // <link rel="prefetch">. Prefetch only, NEVER prerender: a prerendered article would run this
+  // userscript in the hidden page and start resuming the flight there.
+  const Prefetch = {
+    _seen: new Set(),
+
+    document(href) {
+      let url;
+      try {
+        url = new URL(href, location.href);
+      } catch {
+        return false;
+      }
+      if (url.origin !== location.origin) return false;
+      url.hash = '';   // a section link navigates to the same document
+      const key = url.href;
+      if (Prefetch._seen.has(key) || key === location.href.split('#')[0]) return false;
+      Prefetch._seen.add(key);
+      try {
+        if (HTMLScriptElement.supports?.('speculationrules')) {
+          const rules = document.createElement('script');
+          rules.type = 'speculationrules';
+          rules.textContent = JSON.stringify({prefetch: [{source: 'list', urls: [key]}]});
+          document.head.append(rules);
+        } else {
+          const link = document.createElement('link');
+          link.rel = 'prefetch';
+          link.as = 'document';
+          link.href = key;
+          document.head.append(link);
+        }
+        return true;
+      } catch (error) {
+        console.warn('[Wikinaut] wn/prefetch-failed', error);
+        return false;
+      }
+    },
+  };
+
   // ─── Journey portal (ship + jump layer above panel during a launch) ───────────
 
   const JourneyPortal = {
@@ -3364,10 +3442,16 @@
       Figure.headToward(runtime.figurePosition.x, runtime.figurePosition.y, targetX, runtime.figurePosition.y);
     },
 
+    // Snapped to DEVICE pixels, not CSS pixels. Whole-CSS-px rounding quantized slow flight
+    // into uneven steps (1.25px/frame at 150 px/s on a 120Hz screen moved 1,1,1,2: about 60%
+    // frame-to-frame speed jitter); on a 2x screen device pixels halve that error, and the
+    // hull still rasterizes crisply at rest.
     moveTo(x, y) {
       runtime.figurePosition = {x, y};
+      const dpr = window.devicePixelRatio || 1;
+      const px = (n) => Math.round(n * dpr) / dpr;
       dom.figure.style.transform =
-        `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0) rotate(${runtime.figureAngle.toFixed(1)}deg)`;
+        `translate3d(${px(x)}px, ${px(y)}px, 0) rotate(${runtime.figureAngle.toFixed(1)}deg)`;
     },
 
     // Heading AND position in one write — for the per-frame callers. setAngle() re-writes the
@@ -3485,16 +3569,19 @@
         }, beat(1170));
       }
 
-      // Hold a beat while thrust builds (flame + smoke ignite, embers fly), then climb
-      // hard off the pad — ease-IN so it accelerates like a rocket, rising well clear of
-      // the console while the engine trail blooms into a plume behind it.
+      // Hold a beat while thrust builds (flame + smoke ignite, embers fly), then climb well
+      // clear of the console while the engine trail blooms into a plume behind it. The climb
+      // eases IN and OUT, ending in a hover: the cruise then pulls away from rest while it
+      // turns the nose toward the link. An ease-in climb ended at ~2x cruise speed, then the
+      // ship stopped dead and restarted from zero, and a cruise that kept the momentum would
+      // snap whenever the link lies below the pad.
       const riseY = clamp(start.y - 360, 8, start.y);
       if (reduce) {
         Figure.moveTo(start.x, riseY);
       } else {
         await sleep(beat(170));
         await animate(beat(1000), (progress, now) => {
-          const eased = easeInCubic(progress);
+          const eased = easeInOutCubic(progress);
           Figure.moveTo(start.x, lerp(start.y, riseY, eased));
           Trail.addPoint(runtime.figurePosition.x, runtime.figurePosition.y, now);
         });
@@ -3599,8 +3686,22 @@
         // from surfacing as an unhandled rejection if resume() throws before the await.
         const arrivePromise = state.entry ? Transition.arrive(state.entry) : null;
         if (nextTitle) setStatus(`Scanning for ${nextTitle}…`);
+        // On the launch page beginWalk already scanned for this hop during the countdown, so the
+        // ship can fly the moment it clears the pad instead of hovering through a scan.
+        const prescan = runtime.prescan;
+        runtime.prescan = null;
         const scanPromise = nextTitle
-          ? Traversal._locateNextLink(nextTitle).catch((error) => {
+          ? (prescan && Titles.same(prescan.title, nextTitle)
+            ? prescan.promise
+            : Traversal._locateNextLink(nextTitle, {
+              onReveal: () => setStatus(`Uncovering the route to ${nextTitle}…`),
+            })
+          ).then((found) => {
+            // The next article's HTML downloads while this hop is flown, so the jump's
+            // navigation is served from the prefetch instead of waiting on the network.
+            if (found.link) Prefetch.document(found.link.href);
+            return found;
+          }).catch((error) => {
               console.warn('[Wikinaut] wn/scan-failed', error);
               return {link: null, aliases: [], candidateCount: 0};
             })
@@ -3701,7 +3802,9 @@
     // miss pull the redirect aliases (session-cached — see Routing.fetchRedirectAliases) and
     // rescan, then finally try revealing a collapsed container. Returns the scanned candidate
     // count so the caller's link-missing diagnostics don't pay a second full-page scan.
-    async _locateNextLink(nextTitle) {
+    // `onReveal` narrates the slow path; the countdown's pre-scan passes none, so it never
+    // overwrites the countdown status.
+    async _locateNextLink(nextTitle, {onReveal = null} = {}) {
       let aliases = [];
       let candidates = Links.candidates(nextTitle);
       let link = Links.pickFrom(candidates);
@@ -3721,7 +3824,7 @@
         // any container hiding it and try again before falling back to a URL jump.
         const revealed = Links.reveal(nextTitle, aliases);
         if (revealed) {
-          setStatus(`Uncovering the route to ${nextTitle}…`);
+          if (onReveal) onReveal();
           link = Links.locate(nextTitle, aliases) || revealed;
         }
       }
@@ -3852,22 +3955,23 @@
       const planned = targetDoc();
       const {p0, p1, p2, p3} = buildFlightPath(start, planned, runtime.figureAngle);
       const lut = buildArcLengthLut(p0, p1, p2, p3);
-      // Peak velocity is exactly `speed` px/s on every hop the ship flies under its own power —
-      // planCruise derives the duration FROM the ramps so the trapezoid profile and the clock
-      // cannot disagree — and a hop too long for that burns continuously up the same curve,
-      // then hands off to exactly that speed for the final window (planHop). The ramps are
-      // wall-clock (a long flight never leaps to cruise in its first frames) and beat()-scaled,
-      // so the launch surge tracks the speed setting too.
+      // One continuous velocity profile per hop (planHop): flat at exactly `speed` px/s up to the
+      // cruise window, and past it a smooth burn above that speed which hands back to `speed` for
+      // the final approach. The ramps are wall-clock and beat()-scaled, so the launch surge tracks
+      // the speed setting too.
       const hop = planHop(lut.total, speed, beat(900), beat(700));
       const {duration} = hop;
       if (duration >= CONFIG.maxCruiseDurationMs) {
         console.warn('[Wikinaut] wn/cruise-runaway', {distance: lut.total, speed, duration});
       }
-      let burning = hop.boostMs > 0;
-      if (burning) Traversal.igniteBoost();
+      // The torch lights when the ship actually accelerates past cruise speed, and goes out when it
+      // is back down to it: not at hop start, where the ship is still pulling away from rest. A
+      // burn barely above cruise speed keeps the cruise flame; the long torch would overstate it.
+      let burn = hop.peakSpeed >= speed * CONFIG.burnPoseFactor ? 'pending' : 'none';
       const lockMs = beat(900);
       const startScroll = window.scrollY;
       const startAngle = runtime.figureAngle;
+      const v = speed / 1000;
       // Comfort band the camera must keep the ship inside while it eases into lock — the ship
       // may surge ahead of the camera at launch, but never out of frame. The band edges ease
       // in from wherever the ship starts (it can legally sit slightly outside the band on the
@@ -3887,6 +3991,18 @@
       let lastNow = null;
       let maxScroll = maxScrollNow();
       const generation = runtime.flightGeneration;
+
+      // Camera lock as a DECAYING OFFSET from the follow line, not a lerp toward it. The lerp
+      // (lerp(startScroll, follow, lockT) with a linear lockT) moved the page at
+      // v + (follow - startScroll) / lockMs: about 2x the ship's speed on a typical hop, then
+      // halved in ONE frame when the lock completed, a lurch 0.9s into every hop. Here the offset
+      // the ship starts with eases out on a smoothstep: the camera starts from rest, the ship
+      // glides to the comfort line at a pace independent of its own speed, and the scroll
+      // velocity is continuous throughout.
+      const offset0 = startScroll - clamp(start.y + half - restLineY, 0, maxScroll);
+      let prevCamera = startScroll;
+      let prevY = start.y;
+      let prevOffset = offset0;
 
       await animate(duration, (progress, now) => {
         // A flight that has already been torn down (an error path ran resume()'s finally while
@@ -3914,8 +4030,11 @@
 
         // Constant perceived speed: the hop's distance profile → arc-length LUT → t.
         const elapsed = progress * duration;
-        if (burning && elapsed >= hop.boostMs) {
-          burning = false;
+        if (burn === 'pending' && elapsed >= hop.burnStartMs) {
+          burn = 'on';
+          Traversal.igniteBoost();
+        } else if (burn === 'on' && elapsed >= hop.burnEndMs) {
+          burn = 'done';
           Figure.pose('walking');   // burn over: back to the cruise flame for the approach
         }
         const t = lut.tForDistance(hop.distanceAt(elapsed));
@@ -3931,16 +4050,23 @@
         if (Math.hypot(dx, dy) > 1e-3) angle = (Math.atan2(dy, dx) * 180) / Math.PI;
         if (elapsed < hop.turnMs) angle = lerpAngle(startAngle, angle, elapsed / hop.turnMs);
 
-        // Camera: scroll so the ship rides the comfort line. Eases into lock over the first
-        // ~0.9s of real time (no jump at launch, and no seconds-long lag on slow hops), then
-        // tracks exactly. The frame guard clamps the reel-in so the ship's center can never
-        // leave [frameTop, frameBottom]; the document-edge clamp is applied last and wins —
-        // near the edges the ship traverses the viewport instead.
+        // Camera: scroll so the ship rides the comfort line, with the starting offset easing out
+        // over the first ~0.9s of real time (see offset0), then tracking exactly. The frame guard
+        // clamps the reel-in so the ship's center can never leave [frameTop, frameBottom]; the
+        // document-edge clamp is applied last and wins — near the edges the ship traverses the
+        // viewport instead.
         const follow = clamp(y + half - restLineY, 0, maxScroll);
         const lockT = Math.min(1, elapsed / lockMs);
+        const offset = offset0 * (1 - smoothstep(lockT));
         const guardBottom = lerp(Math.max(startCenterY, frameBottom), frameBottom, lockT);
         const guardTop = lerp(Math.min(startCenterY, frameTop), frameTop, lockT);
-        let camera = lerp(startScroll, follow, lockT);
+        let camera = follow + offset;
+        // Catch-up limit. The camera may move as far as the ship and the easing offset moved it
+        // this frame, plus half the cruise speed. Otherwise a lazily-grown document (maxScroll
+        // jumps while the camera is pinned at the bottom) releases the clamp and the page snaps
+        // hundreds of px in one frame. The frame guard below still overrides it.
+        const allowed = Math.abs(y - prevY) + Math.abs(offset - prevOffset) + 0.5 * v * dt + 1;
+        camera = clamp(camera, prevCamera - allowed, prevCamera + allowed);
         camera = clamp(camera, y + half - guardBottom, y + half - guardTop);
         camera = clamp(camera, 0, maxScroll);
         // Preserve horizontal scroll (scrollTo(0, …) yanked wide tables back to the left every
@@ -3954,6 +4080,9 @@
         // (ship placement, then Trail's own, then Trail._draw's) interleaved with style writes.
         const scrollX = window.scrollX;
         const scrollY = window.scrollY;
+        prevCamera = scrollY;
+        prevY = y;
+        prevOffset = offset;
         // Heading and position in a single transform write (setAngle would have made it two).
         Figure.place(x - scrollX, y - scrollY, angle);
         // Document coords straight through — the cruise already has them.
@@ -3965,11 +4094,12 @@
       Figure.pose('look');
     },
 
-    // Ignition for a hop too long to fly whole (planHop decides; the cruise flies the burn).
-    // Compressing such hops into a fixed time ceiling was the original behaviour, and it
-    // silently overrode the speed setting; skipping the ship up the path was the next one, and
-    // it scrolled the page and moved the ship tens of thousands of pixels in ONE frame, which
-    // players read as a glitchy teleport. The burn is continuous flight on the same curve.
+    // Ignition for a hop long enough to burn (planHop decides; the cruise flies the burn and
+    // calls this when the ship starts accelerating past cruise speed). Compressing such hops into
+    // a fixed time ceiling was the original behaviour, and it silently overrode the speed
+    // setting; skipping the ship up the path was the next one, and it scrolled the page and moved
+    // the ship tens of thousands of pixels in ONE frame, which players read as a glitchy
+    // teleport. The burn is continuous flight on the same curve.
     //
     // It must not LOOK like the hyperspace jump either: the boost once drew a ring + core into
     // dom.ripLayer with the jump's own elements, so it read as the ship jumping pages seconds
@@ -4177,6 +4307,7 @@
       // computed-style/rect visibility check only on the few links that matched — a Parsoid
       // article can carry ~2000 internal links and a per-link getComputedStyle scan is slow.
       const entries = [];
+      const targets = Links.targetSet(title, aliases);
       for (const link of root.querySelectorAll(SELECTORS.articleLink)) {
         // Parse the href ONCE and thread it through. This runs on every anchor of the page —
         // ~2000 on a Parsoid article — and it used to parse each one twice (here, then again
@@ -4185,7 +4316,7 @@
         // animation the scan is deliberately overlapped with.
         const raw = Links.articleTitleFromHref(link);
         if (!raw) continue;
-        if (!Links.matchesTitle(link, title, aliases, raw)) continue;
+        if (!Links.matchesTitle(link, title, aliases, raw, targets)) continue;
         // Cheapest-first ordering: the ancestor walk only runs on anchors that already matched
         // the target title, not on every link in the document.
         if (link.closest('.mw-editsection, .reference')) continue;
@@ -4202,10 +4333,19 @@
     // and bottom navboxes — so match against the href title, the link's `title` attribute
     // (catches odd encodings the href parse would miss), and any known redirect aliases of
     // `title` (catches a live page linking via a redirect the graph already resolved through).
-    matchesTitle(link, title, aliases = [], raw = null) {
+    //
+    // `targets` (Links.targetSet of the same title + aliases) is the scan's fast path: the scan
+    // calls this for every anchor on the page (~2,800 on a long article), and Titles.same
+    // re-canonicalized the TARGET title (and each alias) on every one of those calls.
+    matchesTitle(link, title, aliases = [], raw = null, targets = null) {
       const linkTitle = raw === null
         ? Titles.fromLink(link)
         : safeDecode(raw).replace(/_/g, ' ');
+      if (targets) {
+        if (targets.has(Titles.canonical(linkTitle))) return true;
+        const attr = link.getAttribute('title');
+        return !!attr && targets.has(Titles.canonical(attr));
+      }
       if (Titles.same(linkTitle, title)) return true;
       const titleAttr = link.getAttribute('title');
       if (titleAttr && Titles.same(titleAttr, title)) return true;
@@ -4214,6 +4354,11 @@
         if (titleAttr && aliases.some((alias) => Titles.same(titleAttr, alias))) return true;
       }
       return false;
+    },
+
+    // Canonical forms of a route title and its redirect aliases, computed once per scan.
+    targetSet(title, aliases = []) {
+      return new Set([title, ...aliases].map((t) => Titles.canonical(t)));
     },
 
     // The single rendered-visibility test (used by candidates() in loose form and isOnPage
@@ -4284,9 +4429,10 @@
           document.querySelector(SELECTORS.articleBody) ||
           document.querySelector(SELECTORS.contentRoot) ||
           document.body;
+        const targets = Links.targetSet(title, aliases);
         const matches = [...root.querySelectorAll(SELECTORS.articleLink)]
           .filter((link) => Links.isArticleLinkHref(link))
-          .filter((link) => Links.matchesTitle(link, title, aliases));
+          .filter((link) => Links.matchesTitle(link, title, aliases, null, targets));
         for (const link of matches) {
           if (Links.ensureVisible(link)) return link;
         }
@@ -4579,18 +4725,26 @@
         Figure.pose('look');
         return;
       }
-      Transition.renderHyperspace(anchor, 'arrive');
+      const token = Transition.renderHyperspace(anchor, 'arrive');
       Figure.show();
       Figure.pose('warp-in');
-      // The ship drops out of warp first (its own stretch is calc(300ms * tempo)), but the
-      // field must play its FULL calc(jumpDurationMs * tempo) — clearing the layer at 0.7 of
-      // that killed every arrival animation 30% in and the whole field popped out.
+      // The ship drops out of warp first (its own stretch is calc(300ms * tempo)); once it has,
+      // resolve, so the cruise pulls away from rest while the field fades behind it rather than
+      // after it. The field must still play its FULL calc(jumpDurationMs * tempo): clearing the
+      // layer at 0.7 of that killed every arrival animation 30% in and the whole field popped
+      // out. So the layer is cleared on a timer at the full length, and only if no newer field
+      // (a departure on a very short hop, an emergency warp) has taken the layer since.
       await sleep(beat(CONFIG.jumpDurationMs * 0.7));
       Figure.pose('look');
-      await sleep(beat(CONFIG.jumpDurationMs * 0.3));
-      dom.ripLayer.dataset.open = 'false';
-      dom.ripLayer.replaceChildren();
+      window.setTimeout(() => {
+        if (Transition._fieldToken !== token) return;
+        dom.ripLayer.dataset.open = 'false';
+        dom.ripLayer.replaceChildren();
+      }, beat(CONFIG.jumpDurationMs * 0.3));
     },
+
+    // Bumped by every field render: a deferred clear only clears the field it was scheduled for.
+    _fieldToken: 0,
 
     // The jump slit sits exactly where the ship sits — Figure.targetAtRect owns that identity,
     // so a viewport-edge clamp can never split the ship from its own hyperspace.
@@ -4602,6 +4756,7 @@
     // Lightspeed field at the slit. mode 'depart' streaks fly outward; 'arrive' streaks
     // collapse inward. Streaks radiate in every direction from the jump point.
     renderHyperspace(anchor, mode = 'depart') {
+      Transition._fieldToken += 1;
       dom.ripLayer.replaceChildren();
       dom.ripLayer.dataset.open = 'true';
       dom.ripLayer.style.setProperty('--wn-slit-x', `${Math.round(anchor.slitX)}px`);
@@ -4642,6 +4797,7 @@
       core.dataset.mode = mode;
 
       dom.ripLayer.append(tunnel, warp, ring, flash, core);
+      return Transition._fieldToken;
     },
 
     // A shorter, amber-tinted warp for the degraded "couldn't find the link, jumping by
@@ -4649,6 +4805,7 @@
     // distinct (amber, no chromatic split) so the player can tell a degraded jump from a
     // normal one. Anchored at the ship's current position since there's no link to anchor to.
     renderEmergencyWarp(anchor) {
+      Transition._fieldToken += 1;
       dom.ripLayer.replaceChildren();
       dom.ripLayer.dataset.open = 'true';
       dom.ripLayer.style.setProperty('--wn-slit-x', `${Math.round(anchor.slitX)}px`);
@@ -4883,6 +5040,10 @@
     return value * value * value;
   }
 
+  function easeInOutCubic(value) {
+    return value < 0.5 ? 4 * value * value * value : 1 - Math.pow(-2 * value + 2, 3) / 2;
+  }
+
   // Cubic bézier on one axis: p0 → (controls) p1, p2 → p3.
   function cubicBezier(t, p0, p1, p2, p3) {
     const inv = 1 - t;
@@ -4994,99 +5155,168 @@
     };
   }
 
-  // Plan one hop's velocity profile: the ramps trapezoidDistance() wants, plus the duration
-  // that makes them true. Peak velocity is EXACTLY `speed` px/s on any hop long enough to reach
-  // it, and the acceleration is identical on hops that aren't — so two hops at one slider
-  // setting cruise at the same speed, which is the entire point of the setting.
-  //
-  // Deriving the duration from the ramps (rather than the other way round) is what fixes it.
-  // The old code computed duration = distance/speed and then passed wall-clock ramp FRACTIONS,
-  // but trapezoidDistance normalizes distance over duration, so its peak is
-  // 1/(1-(rampUp+rampDown)/2) x nominal: 1.6x on a short hop, 1.11x on a long one. Hops at the
-  // same setting cruised up to 44% apart.
-  function planCruise(distance, speed, rampUpMs = 900, rampDownMs = 700) {
-    const v = Math.max(speed, 1) / 1000;                  // px per ms
-    const rampDist = (v * (rampUpMs + rampDownMs)) / 2;   // area under both ramp triangles
-    if (distance <= rampDist) {
-      // Too short to reach cruise: shrink both ramps by one factor so the ship still
-      // accelerates at the standard RATE and simply tops out lower (peak = s * speed).
-      const s = Math.sqrt(Math.max(distance, 0) / Math.max(rampDist, 1e-6));
-      const span = Math.max(rampUpMs * s + rampDownMs * s, 1);
-      return {
-        duration: Math.max(span, CONFIG.minCruiseDurationMs),
-        rampUp: (rampUpMs * s) / span,
-        rampDown: (rampDownMs * s) / span,
-      };
-    }
-    const duration = rampUpMs + rampDownMs + (distance - rampDist) / v;
-    return {duration, rampUp: rampUpMs / duration, rampDown: rampDownMs / duration};
+  // Smoothstep: 0→1 with zero slope at both ends.
+  function smoothstep(value) {
+    const x = clamp(value, 0, 1);
+    return x * x * (3 - 2 * x);
   }
 
-  // Plan a whole hop as a time → distance-along-the-curve mapping, so the cruise asks one
-  // question per frame ("how far along am I at this many ms?") whether or not it boosts.
-  //
-  // Hops up to the flight window (speed x CONFIG.cruiseWindowMs, with the trigger margin) fly
-  // planCruise's trapezoid: peak velocity exactly the slider. Longer hops BURN: the ship lights
-  // its drive and covers everything but the final window on the SAME curve, accelerating from
-  // rest and decelerating smoothly back to the slider speed at the handoff, then flies the
-  // window at the slider speed and lands on the usual ramp. The burn is a cubic Hermite in
-  // time (zero velocity at ignition, exactly slider velocity at the handoff), so position and
-  // velocity are both continuous: the ship never skips. It used to — the old boost scrolled the
-  // page and moved the ship tens of thousands of pixels in one frame, which read as the ship
-  // teleporting. boostMs is capped, so the longest hop still costs a bounded amount of time.
-  function planHop(distance, speed, rampUpMs = 900, rampDownMs = 700) {
-    const v = Math.max(speed, 1) / 1000;   // px per ms
-    const windowPx = Math.max(v * CONFIG.cruiseWindowMs, CONFIG.minCruiseWindowPx);
-    if (distance <= windowPx * CONFIG.boostTriggerFactor) {
-      const {duration, rampUp, rampDown} = planCruise(distance, speed, rampUpMs, rampDownMs);
-      return {
-        duration,
-        boostMs: 0,
-        turnMs: rampUp * duration,
-        distanceAt: (ms) => distance * trapezoidDistance(ms / duration, rampUp, rampDown),
-      };
-    }
+  // ─── Hop pacing ───────────────────────────────────────────────────────────────
+  // Every hop is a chain of SMOOTHSTEP VELOCITY SEGMENTS: over a segment of T ms the speed moves
+  // from v0 to v1 as v0 + (v1 - v0) * smoothstep(t / T). Two properties make this the right
+  // primitive. Acceleration is continuous (zero at every segment boundary), so there is no kink
+  // where a ramp meets the cruise, the kind of seam the eye reads as the ship "changing gear".
+  // And the mean speed over a segment is still exactly (v0 + v1) / 2, so planning a hop stays
+  // linear arithmetic. Velocities are px per ms throughout.
+  function segmentLength(seg) {
+    return ((seg.v0 + seg.v1) / 2) * seg.T;
+  }
 
-    const burn = distance - windowPx;
-    // Average burn speed at least boostSpeedFactor x the slider, within the time bounds — and
-    // never so long that the Hermite would have to back up to meet the handoff velocity
-    // (monotonic only while burn >= v * boostMs / 3).
-    const boostMs = Math.min(
-      clamp(burn / (v * CONFIG.boostSpeedFactor), CONFIG.boostMinMs, CONFIG.boostMaxMs),
-      (3 * burn) / v);
-    const flatMs = Math.max(0, windowPx / v - rampDownMs / 2);
-    const handoff = v * boostMs;   // the Hermite's end tangent, in τ units
+  // Distance covered `ms` into one segment: the integral of the smoothstep velocity.
+  function segmentDistanceAt(seg, ms) {
+    if (seg.T <= 0) return 0;
+    const tau = clamp(ms / seg.T, 0, 1);
+    return seg.T * (seg.v0 * tau + (seg.v1 - seg.v0) * (tau * tau * tau - (tau * tau * tau * tau) / 2));
+  }
+
+  // Segments → {duration, distanceAt(ms)}. The final distance is pinned to `distance`, so
+  // float residue can never leave the ship a hair short of (or past) the link.
+  function velocityProfile(segments, distance) {
+    const live = segments.filter((seg) => seg.T > 0);
+    const starts = [];
+    let t = 0;
+    let d = 0;
+    for (const seg of live) {
+      starts.push({t, d});
+      t += seg.T;
+      d += segmentLength(seg);
+    }
+    const duration = t;
     return {
-      duration: boostMs + flatMs + rampDownMs,
-      boostMs,
-      turnMs: boostMs * 0.35,
+      duration,
       distanceAt(ms) {
-        if (ms <= boostMs) {
-          const t = clamp(ms / boostMs, 0, 1);
-          return burn * (3 * t * t - 2 * t * t * t) + handoff * (t * t * t - t * t);
-        }
-        const cruiseMs = ms - boostMs;
-        if (cruiseMs <= flatMs) return burn + v * cruiseMs;
-        const q = Math.min(cruiseMs - flatMs, rampDownMs);
-        return Math.min(distance, burn + v * flatMs + v * q - (v * q * q) / (2 * rampDownMs));
+        if (!live.length || ms >= duration) return distance;
+        if (ms <= 0) return 0;
+        let i = live.length - 1;
+        while (i > 0 && starts[i].t > ms) i -= 1;
+        return Math.min(distance, starts[i].d + segmentDistanceAt(live[i], ms - starts[i].t));
       },
     };
   }
 
-  // Trapezoid velocity profile: accel/decel ramps at each end, constant cruise between.
-  // Maps normalized time → normalized distance, so speed reads as constant without a harsh
-  // full-speed landing. Ramps may be asymmetric (a longer, more visible take-off build-up
-  // than the touchdown ease) — the caller derives them from wall-clock time so the launch
-  // surge lasts the same real duration on short and long hops alike.
-  function trapezoidDistance(progress, rampUp = 0.12, rampDown = rampUp) {
-    const p = clamp(progress, 0, 1);
-    const vPeak = 1 / (1 - (rampUp + rampDown) / 2);
-    if (p < rampUp) return (vPeak * p * p) / (2 * rampUp);
-    if (p > 1 - rampDown) {
-      const q = 1 - p;
-      return 1 - (vPeak * q * q) / (2 * rampDown);
+  // Plan one hop as a time → distance-along-the-curve mapping. The cruise asks one question per
+  // frame: how far along am I at this many ms?
+  //
+  // ONE continuous rule from the shortest hop to the longest, and duration always grows with
+  // distance. The previous planner had a cliff: hops up to a threshold flew flat at the slider
+  // speed, and one pixel past it the ship lit a minimum-1.5s burn from rest, surged to 3.5x,
+  // crawled 9s at 1x, and finished SOONER than the shorter hop. Long hops peaked at 21x the
+  // slider (86x on the slowest setting), which is the "inconsistent speed" players saw, and
+  // scrolled the page so fast that raster and lazy images could not keep up.
+  //
+  // The profile, every leg a smoothstep velocity segment:
+  //   ramp-up 0 → v · burn-up v → vb · hold vb · burn-down vb → v · approach at v · ramp-down v → 0
+  // - A hop shorter than the two ramps shrinks both by one factor and tops out below v, as before.
+  // - Up to the cruise window (v x cruiseWindowMs) the ship flies flat at EXACTLY the slider
+  //   speed: no burn, vb = v.
+  // - Longer hops burn. vb is chosen so the hop's duration grows only logarithmically past the
+  //   window (burnLogFactor), capped at burnMaxSpeedFactor x v (never below burnMinTopSpeed,
+  //   so the slowest settings still cross a long article in seconds). Each burn ramp lasts
+  //   burnRampMs x sqrt(fraction of the full speed range it swings). A ramp time LINEAR in the
+  //   swing (a fixed-thrust drive) squeezed small burns into a few frames: just past the window, a
+  //   738 → 550 px/s slow-down took 51ms, a visible lurch. Under the square root even a small burn
+  //   eases over a few hundred ms. At vb = v the hold and the approach are both at v and merge into
+  //   one flat cruise, so there is no seam at the threshold.
+  // - Every burn hands back to the slider speed for a final approach (approachMs), so the player
+  //   always watches the touchdown at their chosen pace.
+  //
+  // `rampUpMs`/`rampDownMs` are the caller's beat()-scaled launch and touchdown ramps.
+  function planHop(distance, speed, rampUpMs = 900, rampDownMs = 700) {
+    const d = Math.max(distance, 0);
+    const v = Math.max(speed, 1) / 1000;
+    const rampDist = (v * (rampUpMs + rampDownMs)) / 2;
+
+    if (d <= rampDist) {
+      // Too short to reach cruise: shrink both ramps by one factor so the ship accelerates at
+      // the standard rate and simply tops out lower (peak = s * v).
+      const s = Math.sqrt(d / Math.max(rampDist, 1e-6));
+      let up = rampUpMs * s;
+      let down = rampDownMs * s;
+      let peak = v * s;
+      const span = up + down;
+      if (span < CONFIG.minCruiseDurationMs) {
+        // Degenerate hop (the link is under the ship): stretch to the floor, same distance.
+        up = (CONFIG.minCruiseDurationMs * rampUpMs) / (rampUpMs + rampDownMs);
+        down = CONFIG.minCruiseDurationMs - up;
+        peak = (2 * d) / CONFIG.minCruiseDurationMs;
+      }
+      const profile = velocityProfile([{T: up, v0: 0, v1: peak}, {T: down, v0: peak, v1: 0}], d);
+      return {...profile, turnMs: up, burnStartMs: 0, burnEndMs: 0, peakSpeed: peak * 1000};
     }
-    return vPeak * (p - rampUp / 2);
+
+    const windowPx = Math.max(v * CONFIG.cruiseWindowMs, CONFIG.minCruiseWindowPx);
+    const threshold = rampDist + windowPx;
+    if (d <= threshold) {
+      const profile = velocityProfile([
+        {T: rampUpMs, v0: 0, v1: v},
+        {T: (d - rampDist) / v, v0: v, v1: v},
+        {T: rampDownMs, v0: v, v1: 0},
+      ], d);
+      return {...profile, turnMs: rampUpMs, burnStartMs: 0, burnEndMs: 0, peakSpeed: v * 1000};
+    }
+
+    // Burn. Everything not spent on the two ramps and the final approach is the burn block.
+    const approachPx = Math.min(v * CONFIG.approachMs, windowPx);
+    const vmax = Math.max(v * CONFIG.burnMaxSpeedFactor, CONFIG.burnMinTopSpeed / 1000);
+    const rampMs = (vb) => CONFIG.burnRampMs * Math.sqrt(Math.max(0, vb - v) / (vmax - v));
+    const blockPx = d - rampDist - approachPx;
+    const holdPx = (vb) => blockPx - (v + vb) * rampMs(vb);   // both burn ramps' distance
+    const durationAt = (vb) =>
+      rampUpMs + rampDownMs + approachPx / v + 2 * rampMs(vb) + holdPx(vb) / vb;
+    const target = rampUpMs + rampDownMs + windowPx / v +
+      CONFIG.cruiseWindowMs * CONFIG.burnLogFactor * Math.log(1 + (d - threshold) / windowPx);
+
+    // The fastest vb whose ramps still fit the block (hold >= 0). The hold shrinks as vb grows,
+    // and on [v, that] the duration strictly decreases in vb (d/dvb = -rampMs/(2vb) - hold/vb²),
+    // so both bisections are well posed.
+    let hi = vmax;
+    if (holdPx(hi) < 0) {
+      let lo = v;
+      for (let i = 0; i < 48; i += 1) {
+        const mid = (lo + hi) / 2;
+        if (holdPx(mid) < 0) hi = mid;
+        else lo = mid;
+      }
+      hi = lo;
+    }
+    let vb = hi;
+    if (durationAt(hi) < target) {
+      let lo = v;
+      for (let i = 0; i < 48; i += 1) {
+        const mid = (lo + hi) / 2;
+        if (durationAt(mid) > target) lo = mid;
+        else hi = mid;
+      }
+      vb = hi;
+    }
+
+    const burnMs = rampMs(vb);
+    const holdMs = Math.max(0, holdPx(vb)) / vb;
+    const profile = velocityProfile([
+      {T: rampUpMs, v0: 0, v1: v},
+      {T: burnMs, v0: v, v1: vb},
+      {T: holdMs, v0: vb, v1: vb},
+      {T: burnMs, v0: vb, v1: v},
+      {T: approachPx / v, v0: v, v1: v},
+      {T: rampDownMs, v0: v, v1: 0},
+    ], d);
+    return {
+      ...profile,
+      turnMs: rampUpMs,
+      burnStartMs: rampUpMs,
+      burnEndMs: rampUpMs + 2 * burnMs + holdMs,
+      peakSpeed: vb * 1000,
+    };
   }
 
   function hexToRgb(hex) {
@@ -5268,9 +5498,10 @@
       updateRouteCycle();
       if (state.active) {
         setStatus('Resuming course — picking up where the ship left off…');
-        // Brief settle for first paint only — the navbox-collapse race is handled by the
-        // ensureVisible guards at flight start and touchdown, not by this delay.
-        window.setTimeout(() => Traversal.resume(), 150);
+        // Start after the first paint only: two frames, not a fixed 150ms wait on every page of
+        // the journey. The navbox-collapse race is handled by the ensureVisible guards at flight
+        // start and touchdown, not by a delay here.
+        requestAnimationFrame(() => requestAnimationFrame(() => Traversal.resume()));
       } else {
         setStatus('Saved course ready. Press Launch when ready.');
         dom.beginButton.disabled = state.route.length < 2;
