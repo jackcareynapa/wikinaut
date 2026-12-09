@@ -40,9 +40,10 @@
       updateRouteCycle();
       if (state.active) {
         setStatus('Resuming course — picking up where the ship left off…');
-        // Brief settle for first paint only — the navbox-collapse race is handled by the
-        // ensureVisible guards at flight start and touchdown, not by this delay.
-        window.setTimeout(() => Traversal.resume(), 150);
+        // Start after the first paint only: two frames, not a fixed 150ms wait on every page of
+        // the journey. The navbox-collapse race is handled by the ensureVisible guards at flight
+        // start and touchdown, not by a delay here.
+        requestAnimationFrame(() => requestAnimationFrame(() => Traversal.resume()));
       } else {
         setStatus('Saved course ready. Press Launch when ready.');
         dom.beginButton.disabled = state.route.length < 2;

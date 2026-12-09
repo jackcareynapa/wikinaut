@@ -24,6 +24,9 @@
     // bail when it moves, so a tween that outlives its flight — an error path tore the flight
     // down while a cruise was mid-air — stops scrolling the document and moving the ship.
     flightGeneration: 0,
+    // {title, promise} of the first hop's link scan, started by beginWalk during the countdown
+    // and consumed (then cleared) by resume(). Null at every other time.
+    prescan: null,
   };
 
   // Thrown by a frame callback whose flight has already been torn down. animate() rejects with

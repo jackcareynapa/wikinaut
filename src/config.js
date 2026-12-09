@@ -1,7 +1,7 @@
   /**
    * Tuning:
    * - walkingPixelsPerSecond: default flight pace (overridable via settings drawer). This is a
-   *   true px/s cruise velocity — see planCruise — and it also sets the beat tempo for every
+   *   true px/s cruise velocity — see planHop — and it also sets the beat tempo for every
    *   cinematic hold in a flight via Settings.tempo()/beat().
    * - jumpDurationMs: how long the hyperspace jump plays before navigation. Scaled at runtime
    *   by --wn-tempo on the CSS side and by beat() on the JS side, so the two stay in step.
@@ -34,34 +34,29 @@
     aliasCacheMax: 40,
     figureSize: 56,
     minCruiseDurationMs: 180,   // degenerate-hop floor only (target already under the ship)
-    // The flight window: how long the ship may cruise under its own power before the hop is
-    // too long to fly whole. Beyond `speed x cruiseWindowMs` (with the margin below) the ship
-    // BOOSTS — it lights its drive and burns up the flight path, continuously, at many times
-    // the slider speed (see planHop) — and then flies the final window at exactly the
-    // slider speed. Capping the flown DISTANCE this way keeps every
-    // hop's visible approach at the same pace; the old fixed 12s duration cap did the
-    // opposite, silently compressing long hops and overriding the slider (it bit at 6600px
-    // on the default setting, which is routine on a tall article).
-    cruiseWindowMs: 9000,
-    minCruiseWindowPx: 1200,    // …but never boost the ship closer in than this, so even the
-                                // slowest setting gets a real approach (and its flights then
-                                // run past cruiseWindowMs — which is what 100 px/s means)
-    // How much longer than the flown window a hop must be before the ship boosts at all.
-    // The trigger and the window used to be the SAME number, so a hop one pixel over the
-    // window played the entire boost flourish in order to skip one pixel — and on a tall
-    // article that is most hops, which is why the burn read as a hyperspace jump firing
-    // seconds after Launch. (The burn is continuous now, but the margin also keeps it
-    // monotonic — see planHop.) A FACTOR rather than an absolute margin, so the longest
-    // un-boosted flight stays bounded at ~cruiseWindowMs x this at every slider setting.
-    boostTriggerFactor: 1.4,
-    boostBurstCount: 14,        // embers thrown off the nozzle at boost ignition
-    // The burn itself (planHop): a continuous flight up the same curve, never a skip. Its
-    // average speed is at least boostSpeedFactor x the slider, and it lasts between these
-    // bounds, so a 40,000px hop still reaches its final approach in a few seconds.
-    boostSpeedFactor: 10,
-    boostMinMs: 1500,
-    boostMaxMs: 4500,
-    maxCruiseDurationMs: 60000, // runaway guard ONLY; planCruise + the window keep flights far
+    // Hop pacing (see planHop). Up to `speed x cruiseWindowMs` the ship cruises at EXACTLY the
+    // slider speed. Past that it BURNS: it accelerates smoothly above the slider speed, holds,
+    // and slows back to the slider speed for a final approach of approachMs, all on the same
+    // curve. The burn's top speed grows continuously with distance (there is no threshold where
+    // it switches on all at once), so a hop's duration always grows with its length. The old
+    // threshold cliff made a 7,000px hop finish sooner than a 6,900px one.
+    cruiseWindowMs: 5000,
+    minCruiseWindowPx: 1200,    // …but never burn the ship closer in than this, so even the
+                                // slowest setting gets a real approach
+    approachMs: 2500,           // the final stretch of a burned hop, flown at the slider speed
+    // How fast a burned hop's duration grows with distance: past the window the target duration
+    // grows by cruiseWindowMs x this x ln(1 + extra / window). Smaller = shorter long hops at a
+    // higher peak speed.
+    burnLogFactor: 0.3,
+    burnMaxSpeedFactor: 12,     // the burn's top speed: this x the slider speed…
+    burnMinTopSpeed: 4000,      // …but never below this many px/s, or the slowest settings
+                                // (12 x 150 = 1,800 px/s) took over 30s to cross a long article
+    burnRampMs: 1500,           // time to swing from slider speed to the full burn speed; partial
+                                // burns take burnRampMs x sqrt(fraction of the swing), so even a
+                                // small burn eases over a few hundred ms
+    burnPoseFactor: 1.5,        // show the boost torch only for burns at least this x the slider
+    boostBurstCount: 14,        // embers thrown off the nozzle at burn ignition
+    maxCruiseDurationMs: 60000, // runaway guard ONLY; planHop keeps flights far
                                 // below it, so if this ever bites it is a bug (it warns)
     jumpDurationMs: 700,  // every warp CSS animation interpolates this, so all FX rescale together
     autocompleteLimit: 6,

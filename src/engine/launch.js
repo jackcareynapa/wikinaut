@@ -22,10 +22,26 @@
     Storage.saveRoute(route, {active: true, currentIndex});
     dom.beginButton.disabled = true;
 
-    // Warm the alias cache for the first hop through the countdown, so the origin page's
-    // own link scan never waits on the network even when the title needs a redirect alias.
+    // Scan for the first hop's link DURING the countdown (it is ~2.5s of otherwise idle time),
+    // so resume() can fly the moment the ship clears the pad. Scanning after liftoff left the
+    // ship hanging over the console while the page was searched. resume() picks this up through
+    // runtime.prescan; it also warms the alias cache, and the prefetch of the next article
+    // starts as soon as the link is known.
     const firstHop = route[currentIndex + 1];
-    if (firstHop) Routing.fetchRedirectAliases(firstHop).catch(() => {});
+    runtime.prescan = firstHop
+      ? {
+        title: firstHop,
+        promise: Traversal._locateNextLink(firstHop)
+          .then((found) => {
+            if (found.link) Prefetch.document(found.link.href);
+            return found;
+          })
+          .catch((error) => {
+            console.warn('[Wikinaut] wn/scan-failed', error);
+            return {link: null, aliases: [], candidateCount: 0};
+          }),
+      }
+      : null;
 
     // The launch sequence (countdown + gantry + lift-off) plays only here, on the origin
     // page. resume() then continues the flight; the first hop skips the dock-exit because
@@ -51,6 +67,7 @@
       await LaunchSequence.liftoff(reduce);
       Traversal.checkpoint();
     } catch (error) {
+      runtime.prescan = null;
       if (error instanceof FlightAbandoned) {
         Traversal.settleAbort();
         return;

@@ -32,6 +32,7 @@
       // computed-style/rect visibility check only on the few links that matched — a Parsoid
       // article can carry ~2000 internal links and a per-link getComputedStyle scan is slow.
       const entries = [];
+      const targets = Links.targetSet(title, aliases);
       for (const link of root.querySelectorAll(SELECTORS.articleLink)) {
         // Parse the href ONCE and thread it through. This runs on every anchor of the page —
         // ~2000 on a Parsoid article — and it used to parse each one twice (here, then again
@@ -40,7 +41,7 @@
         // animation the scan is deliberately overlapped with.
         const raw = Links.articleTitleFromHref(link);
         if (!raw) continue;
-        if (!Links.matchesTitle(link, title, aliases, raw)) continue;
+        if (!Links.matchesTitle(link, title, aliases, raw, targets)) continue;
         // Cheapest-first ordering: the ancestor walk only runs on anchors that already matched
         // the target title, not on every link in the document.
         if (link.closest('.mw-editsection, .reference')) continue;
@@ -57,10 +58,19 @@
     // and bottom navboxes — so match against the href title, the link's `title` attribute
     // (catches odd encodings the href parse would miss), and any known redirect aliases of
     // `title` (catches a live page linking via a redirect the graph already resolved through).
-    matchesTitle(link, title, aliases = [], raw = null) {
+    //
+    // `targets` (Links.targetSet of the same title + aliases) is the scan's fast path: the scan
+    // calls this for every anchor on the page (~2,800 on a long article), and Titles.same
+    // re-canonicalized the TARGET title (and each alias) on every one of those calls.
+    matchesTitle(link, title, aliases = [], raw = null, targets = null) {
       const linkTitle = raw === null
         ? Titles.fromLink(link)
         : safeDecode(raw).replace(/_/g, ' ');
+      if (targets) {
+        if (targets.has(Titles.canonical(linkTitle))) return true;
+        const attr = link.getAttribute('title');
+        return !!attr && targets.has(Titles.canonical(attr));
+      }
       if (Titles.same(linkTitle, title)) return true;
       const titleAttr = link.getAttribute('title');
       if (titleAttr && Titles.same(titleAttr, title)) return true;
@@ -69,6 +79,11 @@
         if (titleAttr && aliases.some((alias) => Titles.same(titleAttr, alias))) return true;
       }
       return false;
+    },
+
+    // Canonical forms of a route title and its redirect aliases, computed once per scan.
+    targetSet(title, aliases = []) {
+      return new Set([title, ...aliases].map((t) => Titles.canonical(t)));
     },
 
     // The single rendered-visibility test (used by candidates() in loose form and isOnPage
@@ -139,9 +154,10 @@
           document.querySelector(SELECTORS.articleBody) ||
           document.querySelector(SELECTORS.contentRoot) ||
           document.body;
+        const targets = Links.targetSet(title, aliases);
         const matches = [...root.querySelectorAll(SELECTORS.articleLink)]
           .filter((link) => Links.isArticleLinkHref(link))
-          .filter((link) => Links.matchesTitle(link, title, aliases));
+          .filter((link) => Links.matchesTitle(link, title, aliases, null, targets));
         for (const link of matches) {
           if (Links.ensureVisible(link)) return link;
         }
