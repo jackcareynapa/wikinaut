@@ -174,6 +174,13 @@ If the host fails a system status check, a CloudWatch alarm runs EC2's recover a
 - **No inbound access except CloudFront.** The API's security group admits TCP 80 only from the
   `com.amazonaws.global.cloudfront.origin-facing` managed prefix list. The build box admits
   nothing. There is no SSH key or port 22; shells go through SSM.
+- **Only OUR distribution may search.** That prefix list covers every CloudFront distribution,
+  other accounts' included, so the distribution also sends a secret `X-Origin-Verify` header (the
+  SSM parameter `/wikinaut/origin-secret`, created by `deploy-stack` on first run). `deploy-app`
+  hands it to the container as `WIKINAUT_ORIGIN_SECRET` (`/etc/wikinaut/app.env`, mode 600), and
+  the app answers `/paths` without it with a 403 `forbidden`. `/ok` stays open for the host's own
+  health checks. To rotate it, put a new value in the parameter, then run `deploy-stack` and
+  `deploy-app` back to back (searches get 403s in between).
 - **No public bucket.** The API's instance role can read `graphs/*` and nothing else; the build
   box's role can read `src/*` and write `graphs/*`. Instances require IMDSv2.
 - **CloudFront to origin is plain HTTP.** Viewer traffic is HTTPS; the hop from CloudFront to the
@@ -181,9 +188,10 @@ If the host fails a system status check, a CloudWatch alarm runs EC2's recover a
 - The API is unauthenticated and read-only over a public dataset. Abuse is bounded in the app: an
   8 KB request-body cap, a 256-character title cap, and a per-client-IP rate limit on `/paths`
   (see `sdow/server.py`). Behind CloudFront `remote_addr` is an edge server, so the limiter keys on
-  the `CloudFront-Viewer-Address` header, which CloudFront sets itself and the origin's security
-  group makes unforgeable. Off CloudFront it uses the **last** `X-Forwarded-For` entry (the one a
-  proxy appended); the earlier entries are caller-controlled. Counters are per gunicorn worker,
+  the `CloudFront-Viewer-Address` header, which CloudFront sets itself, and which is trusted only
+  on requests carrying the origin secret. Off CloudFront it uses the **last** `X-Forwarded-For`
+  entry (the one a proxy appended); the earlier entries are caller-controlled. IPv6 clients are
+  keyed by their /64, since one subscriber routinely holds a whole /64. Counters are per gunicorn worker,
   so the effective ceiling is `workers x limit`; that is deliberate, since a shared counter would
   mean running Redis for a single-instance app.
 - The search log records page IDs, timing, and result counts only, with no caller identity, and

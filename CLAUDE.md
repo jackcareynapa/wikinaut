@@ -204,8 +204,9 @@ names, exactly as when it was one file. Consequences worth knowing:
   Reuse the upstream BFS; don't rewrite it. The Dockerfile launches gunicorn with
   `--chdir /data --pythonpath /app sdow.server:app` so the DB resolves on the host's data
   volume without code edits. Behind CloudFront the rate limiter keys on
-  `CloudFront-Viewer-Address`, then the LAST `X-Forwarded-For` entry; never the first (it is
-  caller-controlled).
+  `CloudFront-Viewer-Address` (trusted only alongside the `X-Origin-Verify` origin secret, since
+  the security group admits ALL CloudFront distributions), then the LAST `X-Forwarded-For`
+  entry; never the first (it is caller-controlled). IPv6 is keyed per /64.
 - **A graph knows its dump.** `buildDatabase.sh` writes a `meta` table (`dump_date`,
   `built_at`); `/ok` reports it as `graph_date` (the userscript's star-chart date — never use
   `/ok`'s `timestamp`, that is the server clock). `build_csr_graph.py` stamps
