@@ -161,7 +161,7 @@ how you point at a local `flask run` during development (see
 | Shell on the host | `python scripts/aws/wikinaut_aws.py shell` |
 | Restart the API | `shell`, then `sudo systemctl restart wikinaut` |
 | Container status | `shell`, then `sudo systemctl status wikinaut` / `sudo docker logs wikinaut` |
-| Replace the search log | `python scripts/aws/wikinaut_aws.py import-searches ./searches.sqlite` (the old one is kept beside it) |
+| Replace the search log | `python scripts/aws/wikinaut_aws.py import-searches ./searches.sqlite` (the old one is kept beside it). A copy taken from a running server has its newest rows in a `searches.sqlite-wal` beside it: keep that file next to the copy and the command folds it in. |
 | Everything at a glance | `python scripts/aws/wikinaut_aws.py status` |
 
 Image rollback: re-run `deploy-app` from the older commit, or on the host point

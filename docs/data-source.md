@@ -77,7 +77,7 @@ column is gone, so the pattern had been reading **`page_is_new`** as the redirec
 were kept as articles (so a search naming a redirect could resolve to the redirect stub), and since
 `prune_pages_file.py` drops pages flagged as redirects that aren't in the redirects table, **every
 recently created article was pruned from the graph**. Graphs built before the fix (including the
-one last served from Fly.io) have it: about 6.2M pages flagged against 11.9M redirects, with
+one served from Fly.io until December 2026) have it: about 6.2M pages flagged against 11.9M redirects, with
 `AccessibleComputing` flagged as an article. The pattern now anchors on the columns that follow the
 flag, and `validate_graph.py` fails any build whose redirect flags disagree with its redirects table
 or where `AccessibleComputing` doesn't resolve through its redirect.
@@ -145,8 +145,19 @@ the whole `dump/` directory.
 
 ### Validating the build
 
-Sanity-check the finished database with a few queries (counts run into the millions for a full
-English Wikipedia graph):
+Gate the finished graph with the validator (the AWS build runs it before uploading anything). It
+checks the dump date, counts against sanity floors, a known article and a known redirect, the page
+redirect flags against the redirects table, and real CSR-backed searches:
+
+```bash
+python scripts/validate_graph.py dump/wikinaut.sqlite dump/csr --expect-dump-date <YYYYMMDD>
+```
+
+For reference, the `20261201` English Wikipedia graph has 19.37M pages (7.27M articles, 12.10M
+flagged redirects), 12.10M rows in `redirects`, and 720.6M links. A new dump should land close to
+that; a count off by half is a parsing bug, not Wikipedia changing.
+
+To poke at it by hand:
 
 ```bash
 sqlite3 dump/wikinaut.sqlite "SELECT COUNT(*) FROM pages;"
@@ -162,7 +173,15 @@ hit `/paths`; see the smoke test in [`CONTRIBUTING.md`](../.github/CONTRIBUTING.
 ### Troubleshooting
 
 - **`grep: invalid option -- P` / no matches (macOS):** the build is GNU/Linux-only. Run it on Linux
-  (see [Building on a cloud VM](#building-on-a-cloud-vm-gce)).
+  (see [Building on AWS](#building-on-aws)).
+- **A trim stage fails immediately, with no rows written:** the dump's SQL layout has probably
+  changed again. `dump_records.sh` exits non-zero when it extracts nothing, so look at the first
+  lines after an `INSERT INTO` in the `.sql.gz`, then fix the extraction there (and add the new
+  layout to `tests/test_build_scripts.py`). See
+  [the late-2026 layout change](#the-late-2026-dump-layout-change-and-the-page-redirect-flag).
+- **`validate_graph: ... the page redirect flag is probably being read from the wrong dump
+  column`:** the `page` table's columns have changed. Check the current column order in the dump's
+  `CREATE TABLE` and update the page trim's redirect-flag pattern in `buildDatabase.sh`.
 - **`[ERROR] Downloaded <x> file has incorrect SHA-1 hash`:** a corrupt download. The script deletes
   the bad file and exits; just re-run to re-download it.
 - **Out of disk:** the intermediates are large. Ensure ~200 GB free; delete the raw `*.sql.gz`
@@ -197,7 +216,8 @@ The box ([`infra/aws/build_userdata.sh`](../infra/aws/build_userdata.sh)) is an 
 (8 Graviton vCPUs, 64 GB, a 474 GB local NVMe disk) running Ubuntu 24.04. Instance types this big
 regularly run out of capacity in one AZ, so `build-graph` tries each of the stack's two build
 subnets (two AZs) with `r6gd.2xlarge` and then `r7gd.2xlarge`, and takes the first that launches.
-The box:
+If none does, it stops with `No build instance capacity in any build subnet`: just re-run it later
+(capacity usually returns within the hour). The box:
 
 1. schedules its own shutdown after 8 hours as a billing guard (its shutdown behavior is
    *terminate*);
@@ -211,8 +231,10 @@ The box:
    `.gz` stage is skipped), then `build_csr_graph.py`;
 5. runs [`scripts/validate_graph.py`](../scripts/validate_graph.py), which fails the build on a
    wrong dump date, table counts below sanity floors (the classic symptom of a dump-schema change is
-   a near-empty links table), a known article that doesn't resolve, or CSR arrays that don't load
-   against the graph and find real paths;
+   a near-empty links table), a known article that doesn't resolve, a known redirect
+   (`AccessibleComputing`) that doesn't resolve through its redirect, page redirect flags that
+   disagree with the redirects table, or CSR arrays that don't load against the graph and find real
+   paths;
 6. uploads `wikinaut.sqlite`, `csr/`, and finally `manifest.json` (dump date, commit, timings,
    validation stats, and every file's size and sha256) to `s3://<bucket>/graphs/<date>/`;
 7. terminates. On any failure it uploads its log plus a `FAILED` marker and terminates too
