@@ -61,7 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # 3.12 matches the Dockerfile's python:3.12-slim base, so CI fails the way Fly would.
+      # 3.12 matches the Dockerfile's python:3.12-slim base, so CI fails the way the deployed container would.
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
