@@ -41,10 +41,11 @@ PATHS_RATE_LIMIT = '30 per minute, 500 per hour'
 logging.basicConfig(level=logging.INFO)
 
 # Connect to the SDOW database. BFS neighbor lookups prefer the memory-mapped CSR arrays
-# (./csr resolves to /data/csr under gunicorn's --chdir /data); when the arrays are absent,
-# CSRGraph.load returns None and the SQLite links table serves them instead.
-database = Database(sdow_database='./sdow.sqlite', searches_database='./searches.sqlite',
-                    link_source=CSRGraph.load('./csr'))
+# (./csr resolves to /data/csr under gunicorn's --chdir /data); when the arrays are absent, or
+# were built from a different dump than this graph, CSRGraph.load returns None and the SQLite
+# links table serves them instead.
+database = Database(sdow_database='./sdow.sqlite', searches_database='./searches.sqlite')
+database.use_link_source(CSRGraph.load('./csr', expected_dump_date=database.dump_date))
 
 # Initialize the Flask app.
 app = Flask(__name__)
@@ -62,18 +63,23 @@ Compress(app)
 def client_ip():
   '''Returns the calling client's IP address.
 
-  The app runs behind Fly.io's edge proxy, so remote_addr is the proxy, not the caller;
-  keying the rate limiter on it would lump every user into a single bucket. Fly sets
-  Fly-Client-IP to the real peer. X-Forwarded-For is the fallback for other deployments
-  (take the first entry: it is the original client, the rest are intermediate proxies).
+  The app runs behind CloudFront, so remote_addr is a CloudFront edge, not the caller; keying
+  the rate limiter on it would lump every user into a single bucket. CloudFront sends the real
+  peer as CloudFront-Viewer-Address ("<ip>:<port>"; IPv6 addresses contain colons too, so only
+  the last one separates the port). The origin only accepts traffic from CloudFront, and
+  CloudFront sets that header itself, so a caller cannot forge it.
+
+  X-Forwarded-For is the fallback for other single-proxy deployments. Take the LAST entry: it is
+  the one the proxy appended. Everything before it was supplied by the caller and can say
+  anything, so keying on the first entry would let one client mint a fresh bucket per request.
   '''
-  fly_client_ip = request.headers.get('Fly-Client-IP')
-  if fly_client_ip:
-    return fly_client_ip
+  viewer_address = request.headers.get('CloudFront-Viewer-Address')
+  if viewer_address:
+    return viewer_address.rsplit(':', 1)[0]
 
   forwarded_for = request.headers.get('X-Forwarded-For')
   if forwarded_for:
-    return forwarded_for.split(',')[0].strip()
+    return forwarded_for.split(',')[-1].strip()
 
   return request.remote_addr or 'unknown'
 
@@ -81,7 +87,7 @@ def client_ip():
 # Per-client throttle on the expensive endpoint. Storage is in-process, so each gunicorn
 # worker counts separately and the effective limit is (workers x PATHS_RATE_LIMIT); that is
 # accepted deliberately, since a shared store would mean running Redis for a single-machine
-# app. Only /paths is limited: /ok must stay free for Fly's health check.
+# app. Only /paths is limited: /ok must stay free for health checks and graph-date lookups.
 limiter = Limiter(key_func=client_ip, app=app, storage_uri='memory://')
 
 
@@ -171,12 +177,29 @@ def _require_title(payload, field_name):
   return value
 
 
+def _graph_date():
+  '''The graph's dump date as YYYY-MM-DD, or None when the graph does not record one.'''
+  dump_date = database.dump_date
+  if not dump_date or len(dump_date) != 8 or not dump_date.isdigit():
+    return None
+  return '{0}-{1}-{2}'.format(dump_date[:4], dump_date[4:6], dump_date[6:])
+
+
 @app.route('/ok', methods=['GET'])
 def ok_endpoint():
-  '''Health check endpoint.'''
-  return jsonify({
+  '''Health check endpoint.
+
+  Also reports graph_date, the Wikipedia dump the graph was built from, which the userscript
+  shows players as the star-chart date. timestamp is the server clock, kept for compatibility;
+  it says nothing about the graph's age.
+  '''
+  response = {
       'timestamp': int(round(time.time() * 1000))
-  })
+  }
+  graph_date = _graph_date()
+  if graph_date:
+    response['graph_date'] = graph_date
+  return jsonify(response)
 
 
 @app.route('/paths', methods=['POST'])

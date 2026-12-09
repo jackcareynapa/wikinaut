@@ -23,7 +23,7 @@ It has two parts:
 3. Open any English Wikipedia article. The Wikinaut console appears at the bottom.
 
 It works out of the box against the hosted backend. To use your own backend instead, open the
-console's **⚙ Settings → Backend URL** and paste your API's URL (for example your own Fly
+console's **⚙ Settings → Backend URL** and paste your API's URL (for example your own AWS
 deployment). The URL must be `https://`, or `http://` on localhost for development; your userscript
 manager will ask you to approve the new host the first time Wikinaut calls it.
 
@@ -91,10 +91,11 @@ The built file is committed so the install link above always works. Don't edit i
 
 ## Deploy the backend
 
-Wikinaut's backend is deployed to **Fly.io** as an always-on container with the SQLite graph on a
-persistent volume. The repo ships a `Dockerfile` and `fly.toml`; see
-**[Web server setup](./docs/web-server-setup.md)** for the full runbook: build the graph on GCE,
-load it onto the Fly volume, then `fly deploy`.
+Wikinaut's backend runs on **AWS**: one small EC2 instance serving the Docker image behind
+CloudFront, with the graph on an EBS volume. The infrastructure is one CloudFormation stack
+(`infra/aws/`), driven by `scripts/aws/wikinaut_aws.py`, which also builds fresh graphs from a
+Wikipedia dump on a self-terminating EC2 box. See **[Web server setup](./docs/web-server-setup.md)**
+for the runbook.
 
 ## Algorithm
 
@@ -106,7 +107,7 @@ falling back to the SQLite links table when they are not.
 
 ## Documentation
 
-- [Web server setup](./docs/web-server-setup.md): deploy the backend to Fly.io.
+- [Web server setup](./docs/web-server-setup.md): deploy and operate the backend on AWS.
 - [Data Source](./docs/data-source.md): where the data comes from and how the graph is built.
 - [Contributing](./.github/CONTRIBUTING.md): set up your machine to run Wikinaut locally.
 - [CLAUDE.md](./CLAUDE.md): orientation for AI assistants working in this repo.

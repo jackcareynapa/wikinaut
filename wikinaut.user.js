@@ -1,14 +1,14 @@
 // ==UserScript==
 // @name         Wikinaut
 // @namespace    https://github.com/jackcareynapa/wikinaut
-// @version      1.0.0
+// @version      1.1.0
 // @description  Chart a course through Wikipedia. Wikinaut finds the shortest link-path to any article and flies you there through hyperspace.
 // @author       jackcareynapa
 // @match        https://en.wikipedia.org/wiki/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
-// @connect      wikinaut-api.fly.dev
+// @connect      d1kd44jq43ent8.cloudfront.net
 // @connect      en.wikipedia.org
 // @connect      localhost
 // @run-at       document-idle
@@ -37,12 +37,17 @@
    * To swap the wireframe craft for a sprite, keep #wikinaut-ship-shell and replace
    * Figure.renderSvg()/pose data-attributes for your asset.
    *
-   * The backend defaults to the hosted Fly.io API (CONFIG.apiBaseUrl) so the script works with no
-   * setup. Players can point it at a self-hosted backend via Settings → Backend URL (persisted with
-   * GM storage). See docs/web-server-setup.md.
+   * The backend defaults to the hosted API on AWS (CONFIG.apiBaseUrl, a CloudFront URL) so the
+   * script works with no setup. Players can point it at a self-hosted backend via Settings →
+   * Backend URL (persisted with GM storage). See docs/web-server-setup.md. If the hosted URL
+   * changes, update the @connect line in src/header.js too, and add the old URL to
+   * retiredApiBaseUrls.
    */
   const CONFIG = {
-    apiBaseUrl: 'https://wikinaut-api.fly.dev',
+    apiBaseUrl: 'https://d1kd44jq43ent8.cloudfront.net',
+    // Former hosted defaults. A player who saved one as their Backend URL override would be
+    // stuck on a dead host, so a stored override matching one of these is treated as unset.
+    retiredApiBaseUrls: ['https://wikinaut-api.fly.dev'],
     wikipediaApiUrl: 'https://en.wikipedia.org/w/api.php',
     backendUrlKey: 'wikinaut:backendUrl',
     routeStorageKey: 'wikinautState:v1',
@@ -1258,18 +1263,26 @@
   // ─── Backend URL (default + self-host override via GM storage) ────────────────
 
   const Backend = {
-    // The stored override, trimmed ('' when unset or storage is unreadable) — the single
-    // reader both getters share.
+    // The stored override, trimmed ('' when unset, retired, or storage is unreadable) — the
+    // single reader both getters share. An override naming a retired hosted default (see
+    // CONFIG.retiredApiBaseUrls) reads as unset, so those players follow the current default.
     _stored() {
       try {
         const value =
           typeof GM_getValue === 'function'
             ? GM_getValue(CONFIG.backendUrlKey, '')
             : localStorage.getItem(CONFIG.backendUrlKey) || '';
-        return String(value || '').trim();
+        const stored = String(value || '').trim();
+        return Backend._isRetired(stored) ? '' : stored;
       } catch {
         return '';
       }
+    },
+
+    _isRetired(url) {
+      const normalize = (u) => String(u).trim().replace(/\/+$/, '').toLowerCase();
+      const value = normalize(url);
+      return Boolean(value) && CONFIG.retiredApiBaseUrls.some((u) => normalize(u) === value);
     },
 
     get url() {
@@ -1820,8 +1833,9 @@
 
   function bindEvents() {
     dom.input.addEventListener('input', onDestinationInput);
-    // Warm the backend the moment the player shows intent: a Fly machine that idled to sleep
-    // otherwise pays its wake-up inside the charting wait. Fire-and-forget, once per page.
+    // Warm the backend the moment the player shows intent: the TLS handshake to CloudFront (or a
+    // self-hosted machine waking from idle) otherwise lands inside the charting wait.
+    // Fire-and-forget, once per page.
     dom.input.addEventListener('focus', () => {
       requestText(`${Backend.url}/ok`).catch(() => {});
     }, {once: true});
@@ -2440,11 +2454,16 @@
       return Object.assign(new Error(friendly), {code});
     },
 
+    // The date of the Wikipedia dump the backend's graph was built from ("YYYY-MM-DD"), for
+    // the star-chart label. Deliberately NOT /ok's `timestamp`: that is the server's clock, and
+    // reading it made every graph look brand new. A backend that reports no graph date (an
+    // older self-hosted one) gets no label rather than a wrong one.
     async fetchGraphMeta() {
       const data = await requestJson(`${Backend.url}/ok`);
-      const ts = data?.timestamp ?? data?.built_at ?? data?.date ?? data?.updated;
-      if (!ts) return null;
-      const date = new Date(ts);
+      const value = data?.graph_date;
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+      // Noon UTC, so the month can't shift across a timezone boundary when it is formatted.
+      const date = new Date(`${value}T12:00:00Z`);
       return isNaN(date.getTime()) ? null : date;
     },
 

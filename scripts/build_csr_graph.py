@@ -14,6 +14,8 @@ Artifact layout (written to <out_dir>):
   csr_out_edges.npy    uint32                out_edges[out_offsets[i]:out_offsets[i+1]]
   csr_in_offsets.npy   int64, same shape for incoming links
   csr_in_edges.npy     uint32
+  csr_meta.json        {"dump_date": "YYYYMMDD"} from the source graph's meta table, when it has
+                       one; the server refuses arrays whose dump differs from its graph's
 
 Usage:
   python build_csr_graph.py <sdow.sqlite path> <output directory>
@@ -22,6 +24,7 @@ For English Wikipedia (~6M pages, ~150M links) the arrays total ~1.3 GB and the 
 tens of minutes, dominated by parsing the pipe-separated strings.
 """
 
+import json
 import os
 import random
 import sqlite3
@@ -31,7 +34,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 
-from sdow.csr_graph import CSR_FILENAMES  # noqa: E402
+from sdow.csr_graph import CSR_FILENAMES, CSR_META_FILENAME  # noqa: E402
 
 # Number of random pages re-checked against SQLite after the build.
 SPOT_CHECK_SAMPLES = 100
@@ -87,6 +90,15 @@ def _spot_check(conn, ids, offsets, edges, column):
       raise ValueError('spot check failed for page id {0} ({1})'.format(page_id, column))
 
 
+def _source_dump_date(conn):
+  """Returns the source graph's recorded dump date, or None for graphs that predate it."""
+  try:
+    row = conn.execute("SELECT value FROM meta WHERE key = 'dump_date';").fetchone()
+  except sqlite3.OperationalError:
+    return None
+  return row[0] if row else None
+
+
 def build_csr(sqlite_path, out_dir):
   """Builds all five CSR arrays from the provided SDOW database.
 
@@ -95,6 +107,13 @@ def build_csr(sqlite_path, out_dir):
     out_dir: Directory to write the .npy files into (created if missing).
   """
   os.makedirs(out_dir, exist_ok=True)
+
+  # Drop any stamp from an earlier build first: the arrays are about to be overwritten, and a
+  # build that fails partway must not leave them claiming to match the previous graph.
+  meta_path = os.path.join(out_dir, CSR_META_FILENAME)
+  if os.path.exists(meta_path):
+    os.remove(meta_path)
+
   conn = sqlite3.connect('file:{0}?mode=ro'.format(sqlite_path), uri=True)
 
   # Pass 1: page IDs plus per-page counts -> offset arrays. The counts columns are produced by
@@ -135,8 +154,16 @@ def build_csr(sqlite_path, out_dir):
   _spot_check(conn, ids, out_offsets, out_edges, 'outgoing_links')
   _spot_check(conn, ids, in_offsets, in_edges, 'incoming_links')
 
+  # Written last, and only after the spot checks pass, so arrays are never stamped as matching
+  # a graph they were not verified against.
+  dump_date = _source_dump_date(conn)
   conn.close()
-  print('[INFO] build_csr_graph: wrote {0} to {1}'.format(', '.join(CSR_FILENAMES), out_dir))
+  if dump_date:
+    with open(meta_path, 'w') as meta_file:
+      json.dump({'dump_date': dump_date}, meta_file)
+
+  print('[INFO] build_csr_graph: wrote {0} to {1} (dump {2})'.format(
+      ', '.join(CSR_FILENAMES), out_dir, dump_date or 'unrecorded'))
 
 
 if __name__ == '__main__':

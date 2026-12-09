@@ -8,12 +8,17 @@
    * To swap the wireframe craft for a sprite, keep #wikinaut-ship-shell and replace
    * Figure.renderSvg()/pose data-attributes for your asset.
    *
-   * The backend defaults to the hosted Fly.io API (CONFIG.apiBaseUrl) so the script works with no
-   * setup. Players can point it at a self-hosted backend via Settings → Backend URL (persisted with
-   * GM storage). See docs/web-server-setup.md.
+   * The backend defaults to the hosted API on AWS (CONFIG.apiBaseUrl, a CloudFront URL) so the
+   * script works with no setup. Players can point it at a self-hosted backend via Settings →
+   * Backend URL (persisted with GM storage). See docs/web-server-setup.md. If the hosted URL
+   * changes, update the @connect line in src/header.js too, and add the old URL to
+   * retiredApiBaseUrls.
    */
   const CONFIG = {
-    apiBaseUrl: 'https://wikinaut-api.fly.dev',
+    apiBaseUrl: 'https://d1kd44jq43ent8.cloudfront.net',
+    // Former hosted defaults. A player who saved one as their Backend URL override would be
+    // stuck on a dead host, so a stored override matching one of these is treated as unset.
+    retiredApiBaseUrls: ['https://wikinaut-api.fly.dev'],
     wikipediaApiUrl: 'https://en.wikipedia.org/w/api.php',
     backendUrlKey: 'wikinaut:backendUrl',
     routeStorageKey: 'wikinautState:v1',

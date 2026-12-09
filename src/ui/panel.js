@@ -124,8 +124,9 @@
 
   function bindEvents() {
     dom.input.addEventListener('input', onDestinationInput);
-    // Warm the backend the moment the player shows intent: a Fly machine that idled to sleep
-    // otherwise pays its wake-up inside the charting wait. Fire-and-forget, once per page.
+    // Warm the backend the moment the player shows intent: the TLS handshake to CloudFront (or a
+    // self-hosted machine waking from idle) otherwise lands inside the charting wait.
+    // Fire-and-forget, once per page.
     dom.input.addEventListener('focus', () => {
       requestText(`${Backend.url}/ok`).catch(() => {});
     }, {once: true});

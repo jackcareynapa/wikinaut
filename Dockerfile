@@ -1,8 +1,8 @@
 # Wikinaut backend: Flask + gunicorn API answering shortest-path queries over the Wikipedia
 # link graph.
 #
-# The ~14GB SQLite graph is intentionally NOT baked into the image; it lives on a persistent
-# volume mounted at /data (see fly.toml and docs/web-server-setup.md). Running gunicorn with
+# The ~14GB SQLite graph is intentionally NOT baked into the image; it lives on the host's data
+# volume, mounted at /data (see infra/aws/wikinaut.service and docs/web-server-setup.md). Running gunicorn with
 # `--chdir /data` makes server.py's relative './sdow.sqlite' / './searches.sqlite' resolve onto
 # that volume, while `--pythonpath /app` keeps the `sdow` package importable.
 FROM python:3.12-slim
@@ -21,8 +21,8 @@ EXPOSE 8080
 
 # Serve the API. gunicorn runs from /data so server.py's relative './sdow.sqlite' /
 # './searches.sqlite' resolve onto the mounted volume; --pythonpath /app keeps the `sdow`
-# package importable. (To load/repair the volume, temporarily override with
-# `fly machine update <id> -C "sleep infinity"`, then restore with `fly deploy`.)
+# package importable. Without a graph on /data the app exits at import, so the host's systemd unit
+# only starts it once one is loaded (infra/aws/wikinaut.service).
 CMD ["gunicorn", \
      "--chdir", "/data", \
      "--pythonpath", "/app", \

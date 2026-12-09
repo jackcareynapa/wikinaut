@@ -1,18 +1,26 @@
   // ─── Backend URL (default + self-host override via GM storage) ────────────────
 
   const Backend = {
-    // The stored override, trimmed ('' when unset or storage is unreadable) — the single
-    // reader both getters share.
+    // The stored override, trimmed ('' when unset, retired, or storage is unreadable) — the
+    // single reader both getters share. An override naming a retired hosted default (see
+    // CONFIG.retiredApiBaseUrls) reads as unset, so those players follow the current default.
     _stored() {
       try {
         const value =
           typeof GM_getValue === 'function'
             ? GM_getValue(CONFIG.backendUrlKey, '')
             : localStorage.getItem(CONFIG.backendUrlKey) || '';
-        return String(value || '').trim();
+        const stored = String(value || '').trim();
+        return Backend._isRetired(stored) ? '' : stored;
       } catch {
         return '';
       }
+    },
+
+    _isRetired(url) {
+      const normalize = (u) => String(u).trim().replace(/\/+$/, '').toLowerCase();
+      const value = normalize(url);
+      return Boolean(value) && CONFIG.retiredApiBaseUrls.some((u) => normalize(u) === value);
     },
 
     get url() {

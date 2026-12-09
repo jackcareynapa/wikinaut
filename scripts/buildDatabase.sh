@@ -385,13 +385,26 @@ if [ ! -f wikinaut.sqlite ]; then
   echo "[INFO] Creating links table"
   time pigz -dc links.with_counts.txt.gz | sqlite3 wikinaut.sqlite.tmp ".read $ROOT_DIR/../sql/createLinksTable.sql"
 
+  # Stamp the graph with the dump it came from. The server reports dump_date to players as the
+  # star-chart date and refuses CSR arrays built from a different dump (sql/createMetaTable.sql).
+  echo
+  echo "[INFO] Recording graph metadata"
+  BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  sqlite3 wikinaut.sqlite.tmp <<SQL
+.read $ROOT_DIR/../sql/createMetaTable.sql
+INSERT INTO meta (key, value) VALUES ('dump_date', '$DOWNLOAD_DATE'), ('built_at', '$BUILT_AT');
+SQL
+
   mv wikinaut.sqlite.tmp wikinaut.sqlite
 else
   echo "[WARN] Already created SQLite database"
 fi
 
 # Compress separately so an interrupted compression resumes without rebuilding the whole database.
-if [ ! -f wikinaut.sqlite.gz ]; then
+# WIKINAUT_SKIP_GZ=1 skips it: the AWS build uploads the raw file, so the .gz is wasted work.
+if [ "${WIKINAUT_SKIP_GZ:-0}" = "1" ]; then
+  echo "[INFO] Skipping SQLite compression (WIKINAUT_SKIP_GZ=1)"
+elif [ ! -f wikinaut.sqlite.gz ]; then
   echo
   echo "[INFO] Compressing SQLite file"
   time pigz --best --keep wikinaut.sqlite

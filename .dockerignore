@@ -13,6 +13,6 @@ dump
 *.md
 setup.cfg
 requirements-dev.txt
-fly.toml
+infra
 Dockerfile
 .dockerignore

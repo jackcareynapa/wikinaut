@@ -11,6 +11,7 @@ The server treats this class as optional: CSRGraph.load returns None when the ar
 absent and Database then serves links itself (see server.py).
 """
 
+import json
 import logging
 import os.path
 
@@ -25,6 +26,20 @@ CSR_FILENAMES = (
     'csr_in_edges.npy',
 )
 
+# Written beside the arrays by build_csr_graph.py: {"dump_date": "YYYYMMDD"} copied from the
+# source graph's meta table, so a server can tell which dump the arrays were derived from.
+CSR_META_FILENAME = 'csr_meta.json'
+
+
+def read_csr_meta(directory):
+  """Returns the arrays' recorded metadata, or {} if none was written or it is unreadable."""
+  try:
+    with open(os.path.join(directory, CSR_META_FILENAME)) as meta_file:
+      meta = json.load(meta_file)
+  except (OSError, ValueError):
+    return {}
+  return meta if isinstance(meta, dict) else {}
+
 
 class CSRGraph(object):
   """Read-only link-graph lookups over the memory-mapped CSR arrays."""
@@ -37,16 +52,22 @@ class CSRGraph(object):
     self.in_edges = in_edges
 
   @classmethod
-  def load(cls, directory):
+  def load(cls, directory, expected_dump_date=None):
     """Memory-maps the CSR arrays from the provided directory.
 
     Args:
       directory: Directory containing the five .npy files written by build_csr_graph.py.
+      expected_dump_date: The YYYYMMDD dump the SQLite graph was built from (Database.dump_date).
+        The arrays are derived from that graph, so arrays recording a different dump are
+        refused: serving them would return paths from another snapshot. That includes arrays
+        with no recorded date, which predate dump stamping. None skips the check, for graphs
+        built before dates were recorded.
 
     Returns:
       CSRGraph: A ready instance.
       OR
-      None: If any array file is missing (the caller should fall back to SQLite links).
+      None: If any array file is missing or the arrays come from a different dump (the caller
+        should fall back to SQLite links).
     """
     paths = [os.path.join(directory, filename) for filename in CSR_FILENAMES]
     if not all(os.path.isfile(path) for path in paths):
@@ -54,11 +75,21 @@ class CSRGraph(object):
           'CSR link arrays not found in %s; falling back to the SQLite links table.', directory)
       return None
 
+    csr_dump_date = read_csr_meta(directory).get('dump_date')
+    if expected_dump_date and csr_dump_date != expected_dump_date:
+      logging.warning(
+          'CSR link arrays in %s are from dump %s, but the SQLite graph is from dump %s; '
+          'ignoring them and falling back to the SQLite links table. Rebuild the arrays from '
+          'this graph (scripts/build_csr_graph.py).',
+          directory, csr_dump_date or '(unrecorded)', expected_dump_date)
+      return None
+
     arrays = [np.load(path, mmap_mode='r') for path in paths]
     graph = cls(*arrays)
     logging.info(
-        'Serving links from CSR arrays in %s (%d pages, %d outgoing / %d incoming links).',
-        directory, len(graph.ids), graph.out_offsets[-1], graph.in_offsets[-1])
+        'Serving links from CSR arrays in %s (dump %s; %d pages, %d outgoing / %d incoming '
+        'links).', directory, csr_dump_date or 'unrecorded', len(graph.ids),
+        graph.out_offsets[-1], graph.in_offsets[-1])
     return graph
 
   def _row_indices(self, page_ids):

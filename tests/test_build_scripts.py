@@ -113,3 +113,40 @@ def test_prune_pages_file_skips_malformed_lines(tmp_path):
   assert '1\tPage_One\t0' in lines
   assert '2\tPage_Two\t1' in lines
   assert not any('Page_Three' in line for line in lines)
+
+
+# ---------------------------------------------------------------------------------------------
+# validate_graph.py: the gate a graph build must pass before it is published to S3.
+# ---------------------------------------------------------------------------------------------
+
+def _validate_mock(tmp_path, *extra):
+  """Runs validate_graph.py on the mock graph and CSR arrays, with floors sized for it."""
+  subprocess.run(
+      [sys.executable, os.path.join(SCRIPTS_DIR, 'create_mock_databases.py')],
+      check=True, cwd=REPO_ROOT, capture_output=True)
+  return run_script(
+      'validate_graph.py', os.path.join(REPO_ROOT, 'sdow', 'sdow.sqlite'),
+      os.path.join(REPO_ROOT, 'sdow', 'csr'), '--min-pages', '1', '--min-links', '1',
+      '--min-redirects', '1', '--known-article', '1', '--search', '1', '3',
+      '--stats-out', str(tmp_path / 'stats.json'), *extra)
+
+
+def test_validate_graph_accepts_the_mock_graph(tmp_path):
+  import json
+  result = _validate_mock(tmp_path, '--expect-dump-date', '20240701')
+  assert result.returncode == 0, result.stdout + result.stderr
+  stats = json.loads((tmp_path / 'stats.json').read_text())
+  assert stats['dump_date'] == '20240701'
+  assert stats['searches_ok'] == ['1->3']
+
+
+def test_validate_graph_rejects_the_wrong_dump(tmp_path):
+  result = _validate_mock(tmp_path, '--expect-dump-date', '20991231')
+  assert result.returncode == 1
+  assert 'expected 20991231' in result.stdout
+
+
+def test_validate_graph_rejects_a_thin_graph(tmp_path):
+  result = _validate_mock(tmp_path, '--min-pages', '1000000')
+  assert result.returncode == 1
+  assert 'below the sanity floor' in result.stdout
