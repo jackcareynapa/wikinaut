@@ -2,9 +2,12 @@
 Server web framework.
 """
 
-import time
+import hmac
+import ipaddress
 import logging
+import os
 import sqlite3
+import time
 
 from flask_cors import CORS
 from flask_compress import Compress
@@ -36,15 +39,28 @@ MAX_TITLE_LENGTH = 256
 # and the userscript caches per-route lookups.
 PATHS_RATE_LIMIT = '30 per minute, 500 per hour'
 
+# Shared secret CloudFront adds to every origin request as X-Origin-Verify (see
+# infra/aws/wikinaut.yaml). The origin's security group admits CloudFront as a whole, which
+# includes distributions in other accounts, so this is what proves a request came through OUR
+# distribution, and only then is its CloudFront-Viewer-Address worth trusting. Unset (local
+# dev, tests, self-hosting without CloudFront) disables the check.
+ORIGIN_SECRET = os.environ.get('WIKINAUT_ORIGIN_SECRET') or None
+ORIGIN_SECRET_HEADER = 'X-Origin-Verify'
+
+# IPv6 clients are rate-limited per /64: a single subscriber is routinely handed a whole /64
+# (or more), so keying on the full address would give one client 2^64 fresh buckets.
+IPV6_LIMIT_PREFIX = 64
+
 # Without this, INFO-level messages (the CSR-vs-fallback line below, slow-query context, ...)
 # are silently dropped under gunicorn: Python's last-resort handler only emits WARNING+.
 logging.basicConfig(level=logging.INFO)
 
 # Connect to the SDOW database. BFS neighbor lookups prefer the memory-mapped CSR arrays
-# (./csr resolves to /data/csr under gunicorn's --chdir /data); when the arrays are absent,
-# CSRGraph.load returns None and the SQLite links table serves them instead.
-database = Database(sdow_database='./sdow.sqlite', searches_database='./searches.sqlite',
-                    link_source=CSRGraph.load('./csr'))
+# (./csr resolves to /data/csr under gunicorn's --chdir /data); when the arrays are absent, or
+# were built from a different dump than this graph, CSRGraph.load returns None and the SQLite
+# links table serves them instead.
+database = Database(sdow_database='./sdow.sqlite', searches_database='./searches.sqlite')
+database.use_link_source(CSRGraph.load('./csr', expected_dump_date=database.dump_date))
 
 # Initialize the Flask app.
 app = Flask(__name__)
@@ -59,30 +75,71 @@ CORS(app)
 Compress(app)
 
 
-def client_ip():
-  '''Returns the calling client's IP address.
+def _has_origin_secret():
+  '''Whether the request carries this deployment's CloudFront origin secret.'''
+  presented = request.headers.get(ORIGIN_SECRET_HEADER, '')
+  return hmac.compare_digest(presented.encode(), ORIGIN_SECRET.encode())
 
-  The app runs behind Fly.io's edge proxy, so remote_addr is the proxy, not the caller;
-  keying the rate limiter on it would lump every user into a single bucket. Fly sets
-  Fly-Client-IP to the real peer. X-Forwarded-For is the fallback for other deployments
-  (take the first entry: it is the original client, the rest are intermediate proxies).
+
+def _limiter_key(address):
+  '''Collapses an IPv6 address to its /64 network; IPv4 (and unparseable values) pass through.'''
+  try:
+    parsed = ipaddress.ip_address(address)
+  except ValueError:
+    return address
+  if parsed.version == 4:
+    return str(parsed)
+  if parsed.ipv4_mapped is not None:
+    return str(parsed.ipv4_mapped)
+  return str(ipaddress.ip_network('{0}/{1}'.format(parsed, IPV6_LIMIT_PREFIX), strict=False))
+
+
+def client_ip():
+  '''Returns the rate-limiter key for the calling client: its IP, or its IPv6 /64.
+
+  The app runs behind CloudFront, so remote_addr is a CloudFront edge, not the caller; keying
+  the rate limiter on it would lump every user into a single bucket. CloudFront sends the real
+  peer as CloudFront-Viewer-Address ("<ip>:<port>"; IPv6 addresses contain colons too, so only
+  the last one separates the port). CloudFront sets that header itself, but any distribution can
+  reach the origin, so it is only trusted on requests carrying the origin secret (when one is
+  configured; /paths rejects requests without it anyway).
+
+  X-Forwarded-For is the fallback for other single-proxy deployments. Take the LAST entry: it is
+  the one the proxy appended. Everything before it was supplied by the caller and can say
+  anything, so keying on the first entry would let one client mint a fresh bucket per request.
   '''
-  fly_client_ip = request.headers.get('Fly-Client-IP')
-  if fly_client_ip:
-    return fly_client_ip
+  viewer_address = request.headers.get('CloudFront-Viewer-Address')
+  if viewer_address and (ORIGIN_SECRET is None or _has_origin_secret()):
+    return _limiter_key(viewer_address.rsplit(':', 1)[0])
 
   forwarded_for = request.headers.get('X-Forwarded-For')
   if forwarded_for:
-    return forwarded_for.split(',')[0].strip()
+    return _limiter_key(forwarded_for.split(',')[-1].strip())
 
-  return request.remote_addr or 'unknown'
+  return _limiter_key(request.remote_addr or 'unknown')
 
 
 # Per-client throttle on the expensive endpoint. Storage is in-process, so each gunicorn
 # worker counts separately and the effective limit is (workers x PATHS_RATE_LIMIT); that is
 # accepted deliberately, since a shared store would mean running Redis for a single-machine
-# app. Only /paths is limited: /ok must stay free for Fly's health check.
+# app. Only /paths is limited: /ok must stay free for health checks and graph-date lookups.
 limiter = Limiter(key_func=client_ip, app=app, storage_uri='memory://')
+
+
+@app.before_request
+def require_origin_secret():
+  '''Rejects /paths requests that did not come through this deployment's CloudFront.
+
+  /ok stays open: it is cheap, and the host's own health checks call it on localhost.
+  '''
+  if ORIGIN_SECRET is None or request.path == '/ok':
+    return None
+  if not _has_origin_secret():
+    return jsonify({
+        'error': 'Requests must come through the Wikinaut API endpoint.',
+        'code': 'forbidden',
+    }), 403
+  return None
 
 
 @app.errorhandler(500)
@@ -171,12 +228,29 @@ def _require_title(payload, field_name):
   return value
 
 
+def _graph_date():
+  '''The graph's dump date as YYYY-MM-DD, or None when the graph does not record one.'''
+  dump_date = database.dump_date
+  if not dump_date or len(dump_date) != 8 or not dump_date.isdigit():
+    return None
+  return '{0}-{1}-{2}'.format(dump_date[:4], dump_date[4:6], dump_date[6:])
+
+
 @app.route('/ok', methods=['GET'])
 def ok_endpoint():
-  '''Health check endpoint.'''
-  return jsonify({
+  '''Health check endpoint.
+
+  Also reports graph_date, the Wikipedia dump the graph was built from, which the userscript
+  shows players as the star-chart date. timestamp is the server clock, kept for compatibility;
+  it says nothing about the graph's age.
+  '''
+  response = {
       'timestamp': int(round(time.time() * 1000))
-  })
+  }
+  graph_date = _graph_date()
+  if graph_date:
+    response['graph_date'] = graph_date
+  return jsonify(response)
 
 
 @app.route('/paths', methods=['POST'])

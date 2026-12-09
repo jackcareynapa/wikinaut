@@ -9,13 +9,14 @@ scripts against current dumps.
 
 - [Data source](#data-source)
 - [The 2024 `pagelinks` schema change](#the-2024-pagelinks-schema-change)
+- [The late-2026 dump layout change](#the-late-2026-dump-layout-change-and-the-page-redirect-flag)
 - [Prerequisites](#prerequisites)
 - [Building the database](#building-the-database)
   - [Quick start](#quick-start)
   - [What the build produces](#what-the-build-produces)
   - [Validating the build](#validating-the-build)
   - [Troubleshooting](#troubleshooting)
-- [Building on a cloud VM (GCE)](#building-on-a-cloud-vm-gce)
+- [Building on AWS](#building-on-aws)
 - [Database schema](#database-schema)
 - [CSR link arrays](#csr-link-arrays)
 - [Historical search results](#historical-search-results)
@@ -61,6 +62,26 @@ was Python 2). If you touch dump processing, **preserve this `linktarget` join.*
 > The Rust project [`hut8/wikiwalk`](https://github.com/hut8/wikiwalk) is a useful reference for the
 > same join logic.
 
+## The late-2026 dump layout change, and the page redirect flag
+
+**Late 2026, the SQL dumps changed layout.** Each `INSERT INTO ... VALUES` used to carry all of its
+rows on one line; now the `INSERT` line stands alone and every row follows on its own line. The
+trim stages matched only the old layout, so against the 20261201 dump they extracted nothing
+(caught only because an empty `grep` fails the stage under `pipefail`). All four trim stages now
+read rows through [`dump_records.sh`](../scripts/dump_records.sh), which handles both layouts and is
+covered by `tests/test_build_scripts.py`. **If a dump layout changes again, fix it there.**
+
+Investigating that turned up an older, silent bug. The `page` trim read the redirect flag as "the
+second column after the title", which was right while `page_restrictions` sat between them. That
+column is gone, so the pattern had been reading **`page_is_new`** as the redirect flag. Real redirects
+were kept as articles (so a search naming a redirect could resolve to the redirect stub), and since
+`prune_pages_file.py` drops pages flagged as redirects that aren't in the redirects table, **every
+recently created article was pruned from the graph**. Graphs built before the fix (including the
+one last served from Fly.io) have it: about 6.2M pages flagged against 11.9M redirects, with
+`AccessibleComputing` flagged as an article. The pattern now anchors on the columns that follow the
+flag, and `validate_graph.py` fails any build whose redirect flags disagree with its redirects table
+or where `AccessibleComputing` doesn't resolve through its redirect.
+
 ## Prerequisites
 
 The build runs on **GNU/Linux only**. `buildDatabase.sh` uses `grep -P` (PCRE) and GNU `sort -S`,
@@ -77,9 +98,12 @@ which the BSD tools on macOS lack. (Local development against the mock database 
 
 - **Disk:** ~200 GB SSD. The dumps are only ~11 GB, but the pipeline keeps every multi-GB
   intermediate file plus the ~14 GB final SQLite and its `.gz`.
-- **Memory:** ~32 GB is comfortable (64 GB is generous). The `linktarget` join holds the whole
-  namespace-0 link-target map in RAM (**~4-7 GB resident**) and the build sorts with `sort -S 100%`/`sort -S 80%`. 16 GB
-  works but sort spills to disk and it's tight.
+- **Memory:** ~32 GB works; 64 GB (what the AWS build uses) leaves headroom. Two stages hold a lot
+  in RAM: the `linktarget` join keeps the whole namespace-0 link-target map (**~4-7 GB
+  resident**), and `combine_grouped_links_files.py` keeps the entire graph in both directions as
+  strings, which is the peak (well over 10 GB). The sorts use `sort -S 80%` for the two big link
+  sorts and `sort -S 100%` for the small redirects sort. 16 GB is not enough for the combine
+  stage.
 - **Time:** roughly 2 hours end to end, dominated by the `pagelinks` processing and sorts.
 
 ## Building the database
@@ -144,71 +168,68 @@ hit `/paths`; see the smoke test in [`CONTRIBUTING.md`](../.github/CONTRIBUTING.
 - **Out of disk:** the intermediates are large. Ensure ~200 GB free; delete the raw `*.sql.gz`
   downloads once trimming has completed if you're tight (they won't be regenerated unless you delete
   their trimmed outputs too).
-- **Out of memory / OOM-killed during the join or a sort:** lower the sort buffers (the script
-  uses `sort -S 100%` for the large sort and `sort -S 80%` for the rest) to a fixed size like
-  `sort -S 8G`, or use a bigger machine. The `linktarget` join alone needs several GB resident.
+- **Out of memory / OOM-killed during a sort:** lower the sort buffers (the script uses
+  `sort -S 80%` for the two big link sorts and `sort -S 100%` for the small redirects sort) to a
+  fixed size like `sort -S 8G`. An OOM in the `linktarget` join or the combine stage needs a
+  bigger machine: those hold their data in Python dicts.
 - **Resuming:** the script is idempotent per stage (see the table above). A killed run picks up where
   it left off; a stage that was interrupted mid-write is re-done because its output is only renamed
   into place on success.
 
-## Building on a cloud VM (GCE)
+## Building on AWS
 
-A full build wants a high-memory machine and lots of scratch disk. These steps use Google Compute
-Engine, but any Linux VM meeting the [prerequisites](#prerequisites) works.
+The production graph is built on a throwaway EC2 instance by one command (see
+[`web-server-setup.md`](./web-server-setup.md) for the stack it uses):
 
-1.  Create a [Compute Engine instance](https://console.cloud.google.com/compute/instances):
-    - **Machine type:** `e2-highmem-8` (8 vCPU / 64 GB) for a faster build, or `e2-highmem-4`
-      (4 vCPU / 32 GB) for a cheaper one-off.
-    - **Boot disk:** 200 GB+ SSD (`pd-ssd` or `pd-balanced`), recent Debian.
-    - Allow read/write access to Cloud Storage if you'll stage the finished `wikinaut.sqlite` in a
-      bucket for the deploy.
+```bash
+python scripts/aws/wikinaut_aws.py build-graph --date latest       # or --date YYYYMMDD
+python scripts/aws/wikinaut_aws.py build-status --date <YYYYMMDD>   # tail the build log
+```
 
-1.  (Optional) set a default region/zone for the `gcloud` CLI:
+`build-graph` resolves `latest` to the newest dump whose `page`, `pagelinks`, `linktarget` and
+`redirect` jobs are all `done` in Wikimedia's `dumpstatus.json`, then always passes that date
+explicitly to `buildDatabase.sh`. (A dateless re-run that resumes after a newer dump appears
+would mix the new downloads with the old dump's trimmed files.) It uploads a `git archive` of the
+current commit to the stack's bucket and refuses to run with uncommitted changes to the build
+sources unless given `--allow-dirty`, since the manifest records the commit a graph came from.
 
-    ```bash
-    gcloud config set compute/region us-central1
-    gcloud config set compute/zone us-central1-c
-    ```
+The box ([`infra/aws/build_userdata.sh`](../infra/aws/build_userdata.sh)) is an `r6gd.2xlarge`
+(8 Graviton vCPUs, 64 GB, a 474 GB local NVMe disk) running Ubuntu 24.04. Instance types this big
+regularly run out of capacity in one AZ, so `build-graph` tries each of the stack's two build
+subnets (two AZs) with `r6gd.2xlarge` and then `r7gd.2xlarge`, and takes the first that launches.
+The box:
 
-1.  SSH into the machine:
+1. schedules its own shutdown after 8 hours as a billing guard (its shutdown behavior is
+   *terminate*);
+2. installs the [prerequisites](#prerequisites) except `aria2`: the torrent path uploads to peers
+   while it downloads, which is billed EC2 egress, so downloads use `wget` (~4 MB/s from
+   Wikimedia, about 40 minutes for the dumps). Verified dumps are cached in
+   `s3://<bucket>/dumps/<date>/` for 30 days, so a retry of the same date restores them (and
+   re-checks their SHA-1s) in about a minute instead;
+3. formats the NVMe disk as scratch and points `TMPDIR` at it so `sort` spills there;
+4. runs `WIKINAUT_SKIP_GZ=1 ./buildDatabase.sh <date>` (the upload uses the raw file, so the
+   `.gz` stage is skipped), then `build_csr_graph.py`;
+5. runs [`scripts/validate_graph.py`](../scripts/validate_graph.py), which fails the build on a
+   wrong dump date, table counts below sanity floors (the classic symptom of a dump-schema change is
+   a near-empty links table), a known article that doesn't resolve, or CSR arrays that don't load
+   against the graph and find real paths;
+6. uploads `wikinaut.sqlite`, `csr/`, and finally `manifest.json` (dump date, commit, timings,
+   validation stats, and every file's size and sha256) to `s3://<bucket>/graphs/<date>/`;
+7. terminates. On any failure it uploads its log plus a `FAILED` marker and terminates too
+   (`--keep-on-failure` leaves it up for an SSM shell, still within the 8-hour cap).
 
-    ```bash
-    gcloud compute ssh wikinaut-db-builder-1 --project=wikinaut
-    ```
+`build.log` is uploaded every 5 minutes while it runs. A build takes about 2-3 hours and costs
+about $2. Load the result onto the API with `load-graph` (see
+[`web-server-setup.md`](./web-server-setup.md#step-3-build-and-load-a-graph)).
 
-1.  Install dependencies (see [Prerequisites](#prerequisites)):
-
-    ```bash
-    sudo apt-get -q update
-    sudo apt-get -yq install git wget pigz sqlite3 python3 aria2
-    ```
-
-1.  Clone the repo and start a `screen` (or `tmux`) session so a dropped connection doesn't kill the
-    build:
-
-    ```bash
-    git clone https://github.com/jackcareynapa/wikinaut.git
-    cd wikinaut/scripts/
-    screen        # then press <ENTER> on the screen that pops up
-    ```
-
-1.  Run the build, capturing output (provide an optional `YYYYMMDD` dump date):
-
-    ```bash
-    (time ./buildDatabase.sh [<YYYYMMDD>]) &> output.txt
-    ```
-
-1.  Detach from the screen with `<CTRL>+<a>` then `<d>`; reattach later with `screen -r`. Always
-    detach cleanly so the session can be resumed.
-
-1.  Wait ~2 hours, then [validate the build](#validating-the-build). Stage `dump/wikinaut.sqlite` to
-    a bucket for deployment (see [`web-server-setup.md`](./web-server-setup.md)) and **delete the VM**
-    to avoid ongoing charges.
+To build somewhere else, any Linux machine meeting the [prerequisites](#prerequisites) works:
+run `./buildDatabase.sh <YYYYMMDD>` inside `screen`/`tmux`, then `build_csr_graph.py` and
+`validate_graph.py`.
 
 ## Database schema
 
 The Wikinaut database (`wikinaut.sqlite`, opened by the app as `sdow.sqlite`) is a single SQLite file
-containing three tables:
+containing four tables:
 
 **`pages`**, page information for all pages:
 
@@ -235,6 +256,16 @@ containing three tables:
 | `source_id` | Page ID of the redirecting page |
 | `target_id` | Page ID of the page it redirects to |
 
+**`meta`**, facts about the build itself, written at the end of the SQLite stage:
+
+| Key | Value |
+| --- | --- |
+| `dump_date` | `YYYYMMDD` of the Wikipedia dump the graph was built from |
+| `built_at` | UTC ISO-8601 time the SQLite file was assembled |
+
+The server reports `dump_date` as `/ok`'s `graph_date`, which the userscript shows players as the
+star-chart date. Graphs built before this table existed still load; they just report no date.
+
 The table schemas live in [`sql/`](../sql/).
 
 ## CSR link arrays
@@ -248,13 +279,16 @@ python scripts/build_csr_graph.py <sdow.sqlite> <out_dir>
 ```
 
 That writes five `.npy` files (`csr_ids`, `csr_out_offsets`, `csr_out_edges`, `csr_in_offsets`,
-`csr_in_edges`), about 1.3 GB total for English Wikipedia. `sdow/csr_graph.py` opens them with
+`csr_in_edges`), about 1.3 GB total for English Wikipedia, plus `csr_meta.json` recording the
+source graph's `dump_date`. `sdow/csr_graph.py` opens them with
 numpy's `mmap_mode='r'`, so gunicorn workers share them through the OS page cache at near-zero
 resident memory. When the arrays are absent, `CSRGraph.load` returns `None` and the SQLite `links`
 table serves neighbors instead.
 
-The arrays are derived data: rebuild them whenever the graph is rebuilt, or delete them so the app
-falls back rather than serving paths from a stale graph.
+The arrays are derived data: rebuild them whenever the graph is rebuilt. The server enforces it: if
+the graph records a dump date and `csr_meta.json` records a different one (or none), the arrays are
+ignored with a warning and the SQLite `links` table serves neighbors instead, rather than paths
+from a stale graph.
 
 ## Historical search results
 

@@ -1,0 +1,32 @@
+# Wikinaut API on the EC2 host: the gunicorn container from ECR, serving /data.
+# Installed by `scripts/aws/wikinaut_aws.py deploy-app`, which also writes the image to run into
+# /etc/wikinaut/image.env. See docs/web-server-setup.md.
+[Unit]
+Description=Wikinaut API (gunicorn in Docker)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/data
+# server.py opens the graph at import and crash-loops without it. Until a graph is loaded
+# (`wikinaut_aws.py load-graph`), skip starting rather than restart-looping forever.
+ConditionPathExists=/data/sdow.sqlite
+
+[Service]
+EnvironmentFile=/etc/wikinaut/image.env
+# app.env (mode 600, written by deploy-app) carries WIKINAUT_ORIGIN_SECRET into the container.
+ExecStartPre=-/usr/bin/docker rm -f wikinaut
+ExecStart=/usr/bin/docker run --rm --name wikinaut \
+  -p 80:8080 -v /data:/data \
+  --env-file /etc/wikinaut/app.env \
+  --log-driver awslogs \
+  --log-opt awslogs-region=${AWS_REGION} \
+  --log-opt awslogs-group=/wikinaut/api \
+  --log-opt awslogs-stream=api \
+  --log-opt mode=non-blocking \
+  ${IMAGE}
+ExecStop=/usr/bin/docker stop -t 20 wikinaut
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

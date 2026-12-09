@@ -11,6 +11,10 @@ cwd = os.path.dirname(__file__)
 mock_sdow_database_filename = os.path.join(cwd, '../sdow/sdow.sqlite')
 mock_searches_database_filename = os.path.join(cwd, '../sdow/searches.sqlite')
 searches_database_sql_filename = os.path.join(cwd, '../sql/createSearchesTable.sql')
+meta_database_sql_filename = os.path.join(cwd, '../sql/createMetaTable.sql')
+
+# The dump date the mock graph claims to be built from (tests assert on it via /ok).
+MOCK_DUMP_DATE = '20240701'
 
 print('[INFO] Creating mock SDOW database: {0}'.format(mock_sdow_database_filename))
 
@@ -131,6 +135,14 @@ for page_id, outgoing_links in forward_links:
   conn.execute('INSERT INTO links VALUES (?, ?, ?, ?, ?);',
                (prod_page_ids[page_id], outgoing_links_count, incoming_links_count,
                 outgoing_links, incoming_links))
+
+# Stamp the mock graph like a real build does (sql/createMetaTable.sql), so /ok's graph_date and
+# the CSR dump-date check run the production path in local dev and tests.
+conn.execute('DROP TABLE IF EXISTS meta')
+with open(meta_database_sql_filename) as meta_schema:
+  conn.executescript(meta_schema.read())
+conn.execute('INSERT INTO meta (key, value) VALUES (?, ?), (?, ?);',
+             ('dump_date', MOCK_DUMP_DATE, 'built_at', '2024-07-02T00:00:00Z'))
 
 conn.commit()
 conn.close()

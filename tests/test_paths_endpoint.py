@@ -93,6 +93,18 @@ def test_ok_endpoint(client):
   assert 'timestamp' in response.get_json()
 
 
+def test_ok_reports_the_graph_dump_date(client):
+  # The userscript's star-chart label reads this; the mock graph is stamped 20240701.
+  assert client.get('/ok').get_json()['graph_date'] == '2024-07-01'
+
+
+def test_ok_omits_graph_date_for_an_unstamped_graph(client, flask_app, monkeypatch):
+  # Graphs built before the meta table existed must not report a made-up date.
+  from sdow import server
+  monkeypatch.setattr(server.database, 'graph_meta', {})
+  assert 'graph_date' not in client.get('/ok').get_json()
+
+
 # ---------------------------------------------------------------------------------------------
 # T2: malformed requests -> 400, not 500 (regression test for B1)
 # ---------------------------------------------------------------------------------------------
@@ -201,14 +213,14 @@ def test_rate_limit_returns_429_once_the_budget_is_spent(client, rate_limited):
 
 
 def test_rate_limit_is_keyed_per_client_ip(client, rate_limited):
-  """Fly's proxy is the peer for every request, so the limiter must read the forwarded IP.
+  """CloudFront is the peer for every request, so the limiter must read the viewer address.
 
   Without this, all users share one bucket and a single busy client throttles everyone.
   """
   from sdow import server
 
   per_minute = int(server.PATHS_RATE_LIMIT.split(' per minute')[0])
-  noisy = {'Fly-Client-IP': '203.0.113.7'}
+  noisy = {'CloudFront-Viewer-Address': '203.0.113.7:46532'}
 
   for _ in range(per_minute):
     assert client.post('/paths', json={'source': '1', 'target': '2'},
@@ -216,14 +228,31 @@ def test_rate_limit_is_keyed_per_client_ip(client, rate_limited):
   assert client.post('/paths', json={'source': '1', 'target': '2'},
                      headers=noisy).status_code == 429
 
+  # The same viewer from a new source port is still the same client.
+  assert client.post('/paths', json={'source': '1', 'target': '2'},
+                     headers={'CloudFront-Viewer-Address': '203.0.113.7:51000'}).status_code == 429
+
   # A different client is unaffected by the noisy one having spent its budget.
-  quiet = {'Fly-Client-IP': '198.51.100.4'}
+  quiet = {'CloudFront-Viewer-Address': '198.51.100.4:443'}
   assert client.post('/paths', json={'source': '1', 'target': '2'},
                      headers=quiet).status_code == 200
 
 
+def test_spoofed_forwarded_for_does_not_mint_new_buckets(client, rate_limited):
+  """A caller controls every X-Forwarded-For entry except the one the proxy appends."""
+  from sdow import server
+
+  per_minute = int(server.PATHS_RATE_LIMIT.split(' per minute')[0])
+  for attempt in range(per_minute):
+    spoofed = {'X-Forwarded-For': '192.0.2.{0}, 203.0.113.7'.format(attempt)}
+    assert client.post('/paths', json={'source': '1', 'target': '2'},
+                       headers=spoofed).status_code == 200
+  assert client.post('/paths', json={'source': '1', 'target': '2'},
+                     headers={'X-Forwarded-For': '192.0.2.250, 203.0.113.7'}).status_code == 429
+
+
 def test_health_check_is_not_rate_limited(client, rate_limited):
-  """Fly polls /ok every 30s; throttling it would take the machine down."""
+  """/ok is polled for health and for the graph date; throttling it would break both."""
   from sdow import server
 
   per_minute = int(server.PATHS_RATE_LIMIT.split(' per minute')[0])
@@ -231,16 +260,74 @@ def test_health_check_is_not_rate_limited(client, rate_limited):
     assert client.get('/ok').status_code == 200
 
 
-def test_client_ip_prefers_fly_header_then_forwarded_for(flask_app):
+def test_client_ip_prefers_cloudfront_viewer_address(flask_app):
   from sdow import server
 
-  with flask_app.test_request_context(headers={'Fly-Client-IP': '203.0.113.7',
+  with flask_app.test_request_context(headers={'CloudFront-Viewer-Address': '203.0.113.7:46532',
                                                'X-Forwarded-For': '198.51.100.4, 10.0.0.1'}):
     assert server.client_ip() == '203.0.113.7'
 
-  # Falls back to the first X-Forwarded-For entry (the original client) off Fly.
+  # IPv6 addresses contain colons; only the last one separates the port. They are keyed by /64.
+  with flask_app.test_request_context(
+      headers={'CloudFront-Viewer-Address': '2001:db8:85a3::8a2e:370:7334:46532'}):
+    assert server.client_ip() == '2001:db8:85a3::/64'
+
+  # Off CloudFront, falls back to the LAST X-Forwarded-For entry (the one the proxy appended).
   with flask_app.test_request_context(headers={'X-Forwarded-For': '198.51.100.4, 10.0.0.1'}):
+    assert server.client_ip() == '10.0.0.1'
+
+
+def test_ipv6_clients_cannot_rotate_within_their_64(client, rate_limited):
+  """Every address in one /64 shares a bucket; another /64 is a different client."""
+  from sdow import server
+
+  per_minute = int(server.PATHS_RATE_LIMIT.split(' per minute')[0])
+  for host in range(per_minute):
+    rotated = {'CloudFront-Viewer-Address': '2001:db8:1:2::{0:x}:443'.format(host + 1)}
+    assert client.post('/paths', json={'source': '1', 'target': '2'},
+                       headers=rotated).status_code == 200
+  assert client.post('/paths', json={'source': '1', 'target': '2'},
+                     headers={'CloudFront-Viewer-Address': '2001:db8:1:2:ffff::1:443'}
+                     ).status_code == 429
+  assert client.post('/paths', json={'source': '1', 'target': '2'},
+                     headers={'CloudFront-Viewer-Address': '2001:db8:1:3::1:443'}
+                     ).status_code == 200
+
+
+def test_ipv4_mapped_ipv6_is_keyed_as_ipv4(flask_app):
+  from sdow import server
+  with flask_app.test_request_context(headers={'X-Forwarded-For': '::ffff:203.0.113.7'}):
+    assert server.client_ip() == '203.0.113.7'
+
+
+def test_origin_secret_gates_paths_but_not_ok(client, monkeypatch):
+  """With a secret configured, only requests through our CloudFront distribution may search."""
+  from sdow import server
+  monkeypatch.setattr(server, 'ORIGIN_SECRET', 's3cret-value')
+
+  denied = client.post('/paths', json={'source': '1', 'target': '2'})
+  assert denied.status_code == 403
+  assert denied.get_json()['code'] == 'forbidden'
+  assert client.post('/paths', json={'source': '1', 'target': '2'},
+                     headers={'X-Origin-Verify': 'wrong'}).status_code == 403
+  assert client.post('/paths', json={'source': '1', 'target': '2'},
+                     headers={'X-Origin-Verify': 's3cret-value'}).status_code == 200
+
+  # The host's own health checks call /ok on localhost without the secret.
+  assert client.get('/ok').status_code == 200
+
+
+def test_viewer_address_is_trusted_only_with_the_origin_secret(flask_app, monkeypatch):
+  """Another account's distribution reaches the origin too; its viewer header is not ours."""
+  from sdow import server
+  monkeypatch.setattr(server, 'ORIGIN_SECRET', 's3cret-value')
+
+  with flask_app.test_request_context(headers={'CloudFront-Viewer-Address': '203.0.113.7:1',
+                                               'X-Forwarded-For': '198.51.100.4'}):
     assert server.client_ip() == '198.51.100.4'
+  with flask_app.test_request_context(headers={'CloudFront-Viewer-Address': '203.0.113.7:1',
+                                               'X-Origin-Verify': 's3cret-value'}):
+    assert server.client_ip() == '203.0.113.7'
 
 
 # ---------------------------------------------------------------------------------------------

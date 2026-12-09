@@ -63,16 +63,16 @@ class Database(object):
 
   def __init__(self, sdow_database, searches_database, link_source=None):
     # Both files must exist before the app can serve — a missing one crash-loops every worker.
-    # See docs/web-server-setup.md, Step 4 ("Database location & creation") for the recovery
-    # runbook (how to keep a crash-looping machine alive to load the volume).
+    # In production `wikinaut_aws.py deploy-app` seeds searches.sqlite and `load-graph` installs
+    # sdow.sqlite (docs/web-server-setup.md, Steps 2 and 3).
     if not os.path.isfile(sdow_database):
       raise IOError(
-          'Specified SQLite file "{0}" does not exist. See docs/web-server-setup.md Step 4.'
+          'Specified SQLite file "{0}" does not exist. See docs/web-server-setup.md Step 3.'
           .format(sdow_database))
 
     if not os.path.isfile(searches_database):
       raise IOError(
-          'Specified SQLite file "{0}" does not exist. See docs/web-server-setup.md Step 4.'
+          'Specified SQLite file "{0}" does not exist. See docs/web-server-setup.md Step 2.'
           .format(searches_database))
 
     # The graph database is opened read-only and immutable: nothing writes it while serving, and
@@ -107,8 +107,28 @@ class Database(object):
     self._paths_cache = OrderedDict()
     self._searches_since_prune = 0
 
+    # Facts about the graph build (sql/createMetaTable.sql), read once: the file is immutable.
+    self.graph_meta = self._fetch_graph_meta()
+
     # BFS neighbor lookups go through link_source (e.g. a memory-mapped CSRGraph); when none is
     # provided, this Database serves links itself from the SQLite links table.
+    self.link_source = link_source or self
+
+  def _fetch_graph_meta(self):
+    """Returns the graph's meta table as a dict, or {} for graphs built before it existed."""
+    try:
+      self.sdow_cursor.execute('SELECT key, value FROM meta;')
+    except sqlite3.OperationalError:
+      return {}
+    return {key: value for (key, value) in self.sdow_cursor.fetchall()}
+
+  @property
+  def dump_date(self):
+    """The YYYYMMDD Wikipedia dump this graph was built from, or None if unrecorded."""
+    return self.graph_meta.get('dump_date')
+
+  def use_link_source(self, link_source):
+    """Serves BFS neighbor lookups from link_source, or from SQLite when it is None."""
     self.link_source = link_source or self
 
   def fetch_page(self, page_title):

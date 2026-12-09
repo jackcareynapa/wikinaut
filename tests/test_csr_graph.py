@@ -169,6 +169,42 @@ def test_load_returns_none_when_arrays_missing(tmp_path):
   assert CSRGraph.load(str(tmp_path / 'does-not-exist')) is None
 
 
+def test_build_stamps_the_source_dump_date(csr_setup):
+  from sdow.csr_graph import read_csr_meta
+  _, csr_dir, _ = csr_setup
+  assert read_csr_meta(csr_dir) == {'dump_date': '20240701'}
+
+
+def test_load_accepts_arrays_from_the_same_dump(csr_setup):
+  from sdow.csr_graph import CSRGraph
+  _, csr_dir, _ = csr_setup
+  assert CSRGraph.load(csr_dir, expected_dump_date='20240701') is not None
+
+
+def test_load_refuses_arrays_from_a_different_dump(csr_setup, tmp_path):
+  import json
+  import shutil
+  from sdow.csr_graph import CSRGraph, CSR_META_FILENAME
+  _, csr_dir, _ = csr_setup
+
+  stale_dir = tmp_path / 'stale'
+  shutil.copytree(csr_dir, str(stale_dir))
+  assert CSRGraph.load(str(stale_dir), expected_dump_date='20261201') is None
+
+  # Arrays that predate stamping are refused too once the graph records its dump.
+  (stale_dir / CSR_META_FILENAME).unlink()
+  assert CSRGraph.load(str(stale_dir), expected_dump_date='20261201') is None
+
+  # A graph that records no dump (built before stamping) accepts any arrays, as before.
+  assert CSRGraph.load(str(stale_dir), expected_dump_date=None) is not None
+  (stale_dir / CSR_META_FILENAME).write_text(json.dumps({'dump_date': '20240701'}))
+  assert CSRGraph.load(str(stale_dir)) is not None
+
+
+def test_database_reads_the_graph_dump_date(sqlite_database):
+  assert sqlite_database.dump_date == '20240701'
+
+
 def test_database_serves_links_without_csr(sqlite_database):
   # With no link_source, Database is its own link source and searches still work.
   assert sqlite_database.link_source is sqlite_database

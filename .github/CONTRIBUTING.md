@@ -102,9 +102,10 @@ Errors carry an HTTP status and a stable `code` field:
 | 429 | `rate-limited` | Per-client rate limit exceeded |
 | 500 | `internal` | Unexpected server error (details are logged, not returned) |
 
-The rate limit is per client IP and applies only to `/paths`, so `/ok` stays free for the Fly health
-check. Behind Fly the client IP comes from the `Fly-Client-IP` header, falling back to
-`X-Forwarded-For`.
+The rate limit is per client IP and applies only to `/paths`, so `/ok` stays free for health checks
+and the userscript's graph-date lookup. Behind CloudFront the client IP comes from the
+`CloudFront-Viewer-Address` header, falling back to the last `X-Forwarded-For` entry (the earlier
+ones are caller-controlled).
 
 ## Userscript: local setup
 
@@ -208,7 +209,7 @@ cp sdow/csr/*.npy /tmp/wikinaut-data/csr/
 docker build -t wikinaut-api .
 docker run --rm -p 8085:8080 -v /tmp/wikinaut-data:/data wikinaut-api
 # in another shell:
-curl localhost:8085/ok
+curl localhost:8085/ok   # includes "graph_date": "2024-07-01" for the mock graph
 curl -X POST localhost:8085/paths -H 'content-type: application/json' -d '{"source":"1","target":"6"}'
 ```
 
@@ -230,6 +231,8 @@ curl -X POST localhost:8085/paths -H 'content-type: application/json' -d '{"sour
   hyperspace), `util/` (net, anim, color, text), plus `config.js`, `styles.js` (the CSS),
   `state.js`, `init.js`, and `manifest.txt` (build order)
 - `wikinaut.user.js`: the built Tampermonkey userscript — **generated from `src/`**, don't edit
-- `Dockerfile` / `fly.toml`: backend container and Fly.io deploy config
+- `Dockerfile`: the backend container image
+- `infra/aws/`: the CloudFormation stack and the scripts it runs on its hosts (deploy, graph load,
+  graph build); operated with `scripts/aws/wikinaut_aws.py`
 - `requirements.txt`: Python dependencies (`requirements-dev.txt` adds `pytest` and `pycodestyle`)
 - `setup.cfg`: Python lint/format config

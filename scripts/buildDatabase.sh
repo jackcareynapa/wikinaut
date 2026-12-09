@@ -4,7 +4,8 @@
 # full pipeline, prerequisites, outputs, and troubleshooting.
 #
 # Requires GNU/Linux: this script uses `grep -P` (PCRE) and GNU `sort -S`, which the BSD tools on
-# macOS lack. Tools needed on PATH: wget, pigz, sqlite3, python3 (and optionally aria2c, used for
+# macOS lack. Rows are extracted from the SQL dumps by dump_records.sh (both dump layouts).
+# Tools needed on PATH: wget, pigz, sqlite3, python3 (and optionally aria2c, used for
 # the faster torrent download path).
 #
 # Resume/idempotency: every stage writes to a temp file and renames it into place only on success,
@@ -162,16 +163,14 @@ if [ ! -f redirects.txt.gz ]; then
   echo "[INFO] Trimming redirects file"
 
   # Unzip
-  # Remove all lines that don't start with INSERT INTO...
-  # Split into individual records
+  # Extract one record per line (dump_records.sh handles both dump layouts)
   # Only keep records in namespace 0
   # Replace namespace with a tab
   # Remove everything starting at the to page name's closing apostrophe
   # Zip into output file
   time pigz -dc $REDIRECTS_FILENAME \
-    | sed -n 's/^INSERT INTO `redirect` VALUES (//p' \
-    | sed -e 's/),(/\'$'\n/g' \
-    | egrep "^[0-9]+,0," \
+    | "$ROOT_DIR/dump_records.sh" redirect \
+    | grep -E "^[0-9]+,0," \
     | sed -e $"s/,0,'/\t/g" \
     | sed -e "s/','.*//g" \
     | pigz --fast > redirects.txt.gz.tmp
@@ -185,18 +184,25 @@ if [ ! -f pages.txt.gz ]; then
   echo "[INFO] Trimming pages file"
 
   # Unzip
-  # Remove all lines that don't start with INSERT INTO...
-  # Split into individual records
+  # Extract one record per line (dump_records.sh handles both dump layouts)
   # Only keep records in namespace 0
   # Replace namespace with a tab
   # Splice out the page title and whether or not the page is a redirect
   # Zip into output file
+  #
+  # The page columns are: page_id, page_namespace, 'page_title', page_is_redirect, page_is_new,
+  # page_random, 'page_touched', ... The redirect flag is matched by the columns that FOLLOW it
+  # (is_new, random, the 14-digit touched timestamp) rather than by position alone. The old
+  # pattern skipped one column after the title, written for the long-gone page_restrictions
+  # column, and so silently read page_is_new as the redirect flag: real redirects were kept as
+  # articles and every new article was pruned. Rows that don't match keep no flag and are
+  # dropped (with a warning) by prune_pages_file.py; validate_graph.py fails the build if the
+  # redirect flags disagree with the redirects table.
   time pigz -dc $PAGES_FILENAME \
-    | sed -n 's/^INSERT INTO `page` VALUES (//p' \
-    | sed -e 's/),(/\'$'\n/g' \
-    | egrep "^[0-9]+,0," \
+    | "$ROOT_DIR/dump_records.sh" page \
+    | grep -E "^[0-9]+,0," \
     | sed -e $"s/,0,'/\t/" \
-    | sed -e $"s/',[^,]*,\([01]\).*/\t\1/" \
+    | sed -e $"s/',\([01]\),[01],[0-9.eE+-]*,'[0-9]\{14\}'.*/\t\1/" \
     | pigz --fast > pages.txt.gz.tmp
   mv pages.txt.gz.tmp pages.txt.gz
 else
@@ -214,15 +220,13 @@ if [ ! -f pagelinks.txt.gz ]; then
   echo "[INFO] Trimming page links file"
 
   # Unzip
-  # Remove all lines that don't start with INSERT INTO...
-  # Split into individual records
+  # Extract one record per line (dump_records.sh handles both dump layouts)
   # Only keep links originating from a namespace 0 page (i.e. pl_from_namespace = 0)
   # Replace the source page namespace with a tab, leaving "<source page ID>\t<link target ID>"
   # Zip into output file
   time pigz -dc $LINKS_FILENAME \
-    | sed -n 's/^INSERT INTO `pagelinks` VALUES (//p' \
-    | sed -e 's/),(/\'$'\n/g' \
-    | egrep "^[0-9]+,0,[0-9]+$" \
+    | "$ROOT_DIR/dump_records.sh" pagelinks \
+    | grep -E "^[0-9]+,0,[0-9]+$" \
     | sed -e $"s/,0,/\t/" \
     | pigz --fast > pagelinks.txt.gz.tmp
   mv pagelinks.txt.gz.tmp pagelinks.txt.gz
@@ -235,16 +239,14 @@ if [ ! -f linktarget.txt.gz ]; then
   echo "[INFO] Trimming link target file"
 
   # Unzip
-  # Remove all lines that don't start with INSERT INTO...
-  # Split into individual records
+  # Extract one record per line (dump_records.sh handles both dump layouts)
   # Only keep link targets in namespace 0
   # Replace the namespace with a tab and strip the surrounding apostrophes from the title, leaving
   # "<link target ID>\t<target page title>"
   # Zip into output file
   time pigz -dc $LINKTARGET_FILENAME \
-    | sed -n 's/^INSERT INTO `linktarget` VALUES (//p' \
-    | sed -e 's/),(/\'$'\n/g' \
-    | egrep "^[0-9]+,0,'" \
+    | "$ROOT_DIR/dump_records.sh" linktarget \
+    | grep -E "^[0-9]+,0,'" \
     | sed -e $"s/,0,'/\t/" \
     | sed -e "s/');$//" -e "s/'$//" \
     | pigz --fast > linktarget.txt.gz.tmp
@@ -385,13 +387,26 @@ if [ ! -f wikinaut.sqlite ]; then
   echo "[INFO] Creating links table"
   time pigz -dc links.with_counts.txt.gz | sqlite3 wikinaut.sqlite.tmp ".read $ROOT_DIR/../sql/createLinksTable.sql"
 
+  # Stamp the graph with the dump it came from. The server reports dump_date to players as the
+  # star-chart date and refuses CSR arrays built from a different dump (sql/createMetaTable.sql).
+  echo
+  echo "[INFO] Recording graph metadata"
+  BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  sqlite3 wikinaut.sqlite.tmp <<SQL
+.read $ROOT_DIR/../sql/createMetaTable.sql
+INSERT INTO meta (key, value) VALUES ('dump_date', '$DOWNLOAD_DATE'), ('built_at', '$BUILT_AT');
+SQL
+
   mv wikinaut.sqlite.tmp wikinaut.sqlite
 else
   echo "[WARN] Already created SQLite database"
 fi
 
 # Compress separately so an interrupted compression resumes without rebuilding the whole database.
-if [ ! -f wikinaut.sqlite.gz ]; then
+# WIKINAUT_SKIP_GZ=1 skips it: the AWS build uploads the raw file, so the .gz is wasted work.
+if [ "${WIKINAUT_SKIP_GZ:-0}" = "1" ]; then
+  echo "[INFO] Skipping SQLite compression (WIKINAUT_SKIP_GZ=1)"
+elif [ ! -f wikinaut.sqlite.gz ]; then
   echo
   echo "[INFO] Compressing SQLite file"
   time pigz --best --keep wikinaut.sqlite

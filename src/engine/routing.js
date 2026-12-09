@@ -90,11 +90,16 @@
       return Object.assign(new Error(friendly), {code});
     },
 
+    // The date of the Wikipedia dump the backend's graph was built from ("YYYY-MM-DD"), for
+    // the star-chart label. Deliberately NOT /ok's `timestamp`: that is the server's clock, and
+    // reading it made every graph look brand new. A backend that reports no graph date (an
+    // older self-hosted one) gets no label rather than a wrong one.
     async fetchGraphMeta() {
       const data = await requestJson(`${Backend.url}/ok`);
-      const ts = data?.timestamp ?? data?.built_at ?? data?.date ?? data?.updated;
-      if (!ts) return null;
-      const date = new Date(ts);
+      const value = data?.graph_date;
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+      // Noon UTC, so the month can't shift across a timezone boundary when it is formatted.
+      const date = new Date(`${value}T12:00:00Z`);
       return isNaN(date.getTime()) ? null : date;
     },
 

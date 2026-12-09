@@ -1,0 +1,451 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Wikinaut backend: the shortest-path API on one EC2 instance behind CloudFront, an S3 bucket
+  for graph builds, and a launch template for the self-terminating graph-build box. Deploy and
+  operate it with scripts/aws/wikinaut_aws.py; the runbook is docs/web-server-setup.md.
+
+Parameters:
+  ApiAmiId:
+    Type: AWS::EC2::Image::Id
+    Description: >-
+      Amazon Linux 2023 arm64 AMI for the API host. wikinaut_aws.py resolves the latest on the
+      first deploy and then reuses the stack's current value, because a new AMI replaces the
+      instance (pass --refresh-ami to opt in).
+  ApiInstanceType:
+    Type: String
+    Default: t4g.small
+    AllowedValues: [t4g.micro, t4g.small, t4g.medium, t4g.large]
+    Description: >-
+      Graviton instance for the API. t4g.small (2 GB) keeps the ~1.3 GB of CSR arrays in page
+      cache; t4g.micro (1 GB) matches the old Fly machine.
+  BuildInstanceType:
+    Type: String
+    Default: r6gd.2xlarge
+    Description: >-
+      Graph-build box. Needs ~64 GB of RAM and an NVMe instance-store disk (the "d" in the
+      type) of at least ~250 GB for the pipeline's intermediates; must be arm64.
+  CloudFrontPrefixListId:
+    Type: String
+    AllowedPattern: '^pl-[0-9a-f]+$'
+    Description: >-
+      ID of the com.amazonaws.global.cloudfront.origin-facing managed prefix list in this
+      region (wikinaut_aws.py looks it up). The API only accepts traffic from it.
+  AvailabilityZone:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: AZ for the subnet, the API host and its data volume; must offer both types.
+  SecondaryAvailabilityZone:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: >-
+      A second AZ with its own public subnet, used only by graph-build boxes: big instance types
+      regularly run out of capacity in one AZ. build-graph tries both.
+  OriginSecretParameter:
+    Type: String
+    Default: /wikinaut/origin-secret
+    Description: >-
+      SSM String parameter holding the secret CloudFront sends as X-Origin-Verify. The security
+      group admits ALL CloudFront distributions (other accounts' too); this header is what proves
+      a request came through ours. wikinaut_aws.py creates it before the first deploy.
+  DataVolumeSizeGiB:
+    Type: Number
+    Default: 50
+    MinValue: 40
+    Description: >-
+      /data volume. Holds the live graph (~14 GB SQLite + ~1.3 GB CSR) plus a staged
+      replacement during a load, and the search log.
+
+Resources:
+  # ---------------------------------------------------------------------------------------
+  # Network: one public subnet. No NAT: both instances reach the internet directly, and the
+  # API's security group admits nothing but CloudFront.
+  # ---------------------------------------------------------------------------------------
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{Key: Name, Value: wikinaut}]
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{Key: Name, Value: wikinaut}]
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref AvailabilityZone
+      CidrBlock: 10.42.0.0/24
+      MapPublicIpOnLaunch: true
+      Tags: [{Key: Name, Value: wikinaut-public}]
+
+  BuildSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref SecondaryAvailabilityZone
+      CidrBlock: 10.42.1.0/24
+      MapPublicIpOnLaunch: true
+      Tags: [{Key: Name, Value: wikinaut-build-b}]
+
+  BuildSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref BuildSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{Key: Name, Value: wikinaut-public}]
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  ApiSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Wikinaut API - HTTP from CloudFront origin-facing servers only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourcePrefixListId: !Ref CloudFrontPrefixListId
+          Description: CloudFront origin-facing
+      Tags: [{Key: Name, Value: wikinaut-api}]
+
+  BuildSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Wikinaut graph build - no inbound (operated over SSM)
+      VpcId: !Ref Vpc
+      Tags: [{Key: Name, Value: wikinaut-build}]
+
+  # ---------------------------------------------------------------------------------------
+  # Storage: graph builds in S3, the API image in ECR, API logs in CloudWatch.
+  # ---------------------------------------------------------------------------------------
+  GraphsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      OwnershipControls:
+        Rules: [{ObjectOwnership: BucketOwnerEnforced}]
+      LifecycleConfiguration:
+        Rules:
+          - Id: abort-incomplete-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}
+          - Id: expire-source-tarballs
+            Status: Enabled
+            Prefix: src/
+            ExpirationInDays: 30
+          - Id: expire-cached-dumps
+            Status: Enabled
+            Prefix: dumps/
+            ExpirationInDays: 30
+
+  ApiRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: wikinaut-api
+      EmptyOnDelete: true
+      ImageScanningConfiguration: {ScanOnPush: true}
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules": [{"rulePriority": 1, "description": "keep the last 10 images",
+            "selection": {"tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": 10},
+            "action": {"type": "expire"}}]}
+
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /wikinaut/api
+      RetentionInDays: 30
+
+  # ---------------------------------------------------------------------------------------
+  # IAM. Neither role can write what the other one reads from, and neither has SSH: all
+  # shell access is SSM Session Manager.
+  # ---------------------------------------------------------------------------------------
+  ApiRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
+      Policies:
+        - PolicyName: wikinaut-api
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${GraphsBucket.Arn}/graphs/*'
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt GraphsBucket.Arn
+                Condition:
+                  StringLike: {'s3:prefix': ['graphs/*']}
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents, logs:DescribeLogStreams]
+                Resource: !GetAtt ApiLogGroup.Arn
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${OriginSecretParameter}'
+
+  ApiInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref ApiRole]
+
+  BuildRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: wikinaut-build
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${GraphsBucket.Arn}/src/*'
+              - Effect: Allow
+                Action: [s3:PutObject, s3:GetObject, s3:AbortMultipartUpload]
+                Resource:
+                  - !Sub '${GraphsBucket.Arn}/graphs/*'
+                  - !Sub '${GraphsBucket.Arn}/dumps/*'   # raw Wikipedia dumps, cached for retries
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt GraphsBucket.Arn
+
+  BuildInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref BuildRole]
+
+  # ---------------------------------------------------------------------------------------
+  # API host. The graph lives on a separate volume so the instance is disposable: replacing
+  # it reattaches /data with the graph and the search log intact.
+  # ---------------------------------------------------------------------------------------
+  DataVolume:
+    Type: AWS::EC2::Volume
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      AvailabilityZone: !Ref AvailabilityZone
+      Size: !Ref DataVolumeSizeGiB
+      VolumeType: gp3
+      Encrypted: true
+      Tags: [{Key: Name, Value: wikinaut-data}]
+
+  ApiInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref ApiAmiId
+      InstanceType: !Ref ApiInstanceType
+      IamInstanceProfile: !Ref ApiInstanceProfile
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds: [!Ref ApiSecurityGroup]
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: {VolumeSize: 16, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}
+      Tags: [{Key: Name, Value: wikinaut-api}]
+      # First boot only: Docker, and /data mounted from the data volume (formatted only if it
+      # has no filesystem yet). The service unit itself is installed by `wikinaut_aws.py
+      # deploy-app` over SSM, so it can change without replacing the instance. AL2023 AMIs
+      # require IMDSv2 by default.
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+          dnf install -y docker
+          systemctl enable --now docker
+
+          # The volume attaches after the instance starts, so wait for its device to appear.
+          VOLUME_SERIAL=$(echo "${DataVolume}" | tr -d '-')
+          DEVICE=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_$VOLUME_SERIAL
+          for _ in $(seq 1 120); do [ -e "$DEVICE" ] && break; sleep 5; done
+          [ -e "$DEVICE" ]
+          blkid "$DEVICE" || mkfs.xfs "$DEVICE"
+          mkdir -p /data
+          UUID=$(blkid -s UUID -o value "$DEVICE")
+          grep -q "$UUID" /etc/fstab || echo "UUID=$UUID /data xfs defaults,nofail 0 2" >> /etc/fstab
+          mount -a
+          mountpoint -q /data
+
+  DataVolumeAttachment:
+    Type: AWS::EC2::VolumeAttachment
+    Properties:
+      InstanceId: !Ref ApiInstance
+      VolumeId: !Ref DataVolume
+      Device: /dev/sdf
+
+  ApiElasticIp:
+    Type: AWS::EC2::EIP
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref ApiInstance
+      Tags: [{Key: Name, Value: wikinaut-api}]
+
+  ApiRecoveryAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Recover the Wikinaut API host if its underlying hardware fails.
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed_System
+      Dimensions: [{Name: InstanceId, Value: !Ref ApiInstance}]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions: [!Sub 'arn:aws:automate:${AWS::Region}:ec2:recover']
+
+  # ---------------------------------------------------------------------------------------
+  # Graph-build box: launched per build by `wikinaut_aws.py build-graph`, which supplies the
+  # user data (infra/aws/build_userdata.sh) and terminates itself when done or failed.
+  # ---------------------------------------------------------------------------------------
+  BuildLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: wikinaut-graph-build
+      LaunchTemplateData:
+        # Resolved by EC2 at each launch, so every build gets the current Ubuntu 24.04 image.
+        ImageId: resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id
+        InstanceType: !Ref BuildInstanceType
+        IamInstanceProfile: {Arn: !GetAtt BuildInstanceProfile.Arn}
+        InstanceInitiatedShutdownBehavior: terminate
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            SubnetId: !Ref PublicSubnet
+            Groups: [!Ref BuildSecurityGroup]
+            AssociatePublicIpAddress: true
+            DeleteOnTermination: true
+        BlockDeviceMappings:
+          - DeviceName: /dev/sda1
+            Ebs: {VolumeSize: 30, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}
+        MetadataOptions: {HttpTokens: required, HttpEndpoint: enabled}
+        TagSpecifications:
+          - ResourceType: instance
+            Tags: [{Key: Name, Value: wikinaut-graph-build}]
+          - ResourceType: volume
+            Tags: [{Key: Name, Value: wikinaut-graph-build}]
+
+  # ---------------------------------------------------------------------------------------
+  # CloudFront: the public HTTPS endpoint. Nothing is cached (every /paths is a POST and
+  # /ok must be live); it exists for TLS and so the instance never faces the internet.
+  # ---------------------------------------------------------------------------------------
+  ApiOriginRequestPolicy:
+    Type: AWS::CloudFront::OriginRequestPolicy
+    Properties:
+      OriginRequestPolicyConfig:
+        Name: !Sub '${AWS::StackName}-api'
+        Comment: Forward the JSON content type and the viewer address the rate limiter keys on
+        HeadersConfig:
+          HeaderBehavior: whitelist
+          Headers: [Content-Type, CloudFront-Viewer-Address]
+        CookiesConfig: {CookieBehavior: none}
+        QueryStringsConfig: {QueryStringBehavior: none}
+
+  ApiDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: Wikinaut API
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: api
+            # CloudFront needs a hostname, not an IP: the EIP's public DNS name.
+            DomainName: !Join
+              - ''
+              - - 'ec2-'
+                - !Join ['-', !Split ['.', !Ref ApiElasticIp]]
+                - !Sub '.${AWS::Region}.compute.amazonaws.com'
+            # Proves to the app that a request came through THIS distribution (sdow/server.py).
+            OriginCustomHeaders:
+              - HeaderName: X-Origin-Verify
+                HeaderValue: !Sub '{{resolve:ssm:${OriginSecretParameter}}}'
+            CustomOriginConfig:
+              HTTPPort: 80
+              OriginProtocolPolicy: http-only
+              OriginReadTimeout: 60
+              OriginKeepaliveTimeout: 5
+        DefaultCacheBehavior:
+          TargetOriginId: api
+          ViewerProtocolPolicy: https-only
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+          CachedMethods: [GET, HEAD]
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad  # Managed-CachingDisabled
+          OriginRequestPolicyId: !Ref ApiOriginRequestPolicy
+          Compress: false
+
+Outputs:
+  ApiUrl:
+    Description: Public HTTPS base URL of the API (the userscript's CONFIG.apiBaseUrl)
+    Value: !Sub 'https://${ApiDistribution.DomainName}'
+  ApiHost:
+    Description: Hostname for the userscript's @connect directive
+    Value: !GetAtt ApiDistribution.DomainName
+  BucketName:
+    Value: !Ref GraphsBucket
+  EcrRepositoryUri:
+    Value: !GetAtt ApiRepository.RepositoryUri
+  InstanceId:
+    Value: !Ref ApiInstance
+  DataVolumeId:
+    Value: !Ref DataVolume
+  BuildLaunchTemplateId:
+    Value: !Ref BuildLaunchTemplate
+  BuildSubnetIds:
+    Description: Subnets a build box may launch in, in order of preference
+    Value: !Join [',', [!Ref PublicSubnet, !Ref BuildSubnetB]]
+  BuildSecurityGroupId:
+    Value: !Ref BuildSecurityGroup
+  ApiLogGroupName:
+    Value: !Ref ApiLogGroup
