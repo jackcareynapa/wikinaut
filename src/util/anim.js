@@ -1,17 +1,30 @@
   // ─── Animation helpers ───────────────────────────────────────────────────────
 
   // Tween driver on the shared FxLoop: concurrent animations (a cruise + the trail canvas)
-  // ride one rAF chain instead of racing separate ones. A throwing onFrame REJECTS the
+  // ride one rAF chain instead of racing separate ones. Every caller is part of a flight, so
+  // the tween rejects with FlightAbandoned once the player aborts. A throwing onFrame REJECTS the
   // promise — if it merely unsubscribed (FxLoop's default for a bad subscriber), the caller's
   // await would strand forever and the engine's error handling (stall + retry) never engage.
+  //
+  // onFrame receives the FRAME TIMESTAMP as well as the progress, and anything a frame stamps
+  // must use it rather than calling performance.now() again. The trail used to stamp its
+  // points with a fresh performance.now() inside the callback and then age them against this
+  // rAF `now`, which is EARLIER — so the freshest point had a negative age every frame and the
+  // head of the plume was over-driven in proportion to how long the frame took to run.
+  // `start` is seeded from the first frame, not from call time, so a tween that begins on a
+  // busy frame doesn't silently skip its opening.
   function animate(duration, onFrame) {
     return new Promise((resolve, reject) => {
-      const start = performance.now();
+      let start = null;
       FxLoop.add(function tick(now) {
         let progress;
         try {
+          // An aborted flight stops driving the page on the very next frame, whichever tween
+          // is live — cruise, launch climb, or the pre-jump camera settle.
+          if (runtime.abortRequested) throw new FlightAbandoned();
+          if (start === null) start = now;
           progress = clamp((now - start) / duration, 0, 1);
-          onFrame(progress);
+          onFrame(progress, now);
         } catch (error) {
           reject(error);
           return false;
@@ -21,6 +34,14 @@
         return false;
       });
     });
+  }
+
+  // Wall-clock beat, scaled by the flight-speed setting. EVERY fixed cinematic hold in a flight
+  // goes through this, so the whole tempo follows the slider and not just the cruise: ~1.5s of
+  // fixed holds run per page (warp-in, touchdown, departure), which swamped the cruise on short
+  // hops and made the setting read as inert.
+  function beat(ms) {
+    return Math.round(ms * Settings.tempo());
   }
 
   function sleep(ms) {
@@ -154,6 +175,85 @@
         if (lo === 0) return 0;
         const seg = ds[lo] - ds[lo - 1] || 1;
         return ts[lo - 1] + (ts[lo] - ts[lo - 1]) * ((d - ds[lo - 1]) / seg);
+      },
+    };
+  }
+
+  // Plan one hop's velocity profile: the ramps trapezoidDistance() wants, plus the duration
+  // that makes them true. Peak velocity is EXACTLY `speed` px/s on any hop long enough to reach
+  // it, and the acceleration is identical on hops that aren't — so two hops at one slider
+  // setting cruise at the same speed, which is the entire point of the setting.
+  //
+  // Deriving the duration from the ramps (rather than the other way round) is what fixes it.
+  // The old code computed duration = distance/speed and then passed wall-clock ramp FRACTIONS,
+  // but trapezoidDistance normalizes distance over duration, so its peak is
+  // 1/(1-(rampUp+rampDown)/2) x nominal: 1.6x on a short hop, 1.11x on a long one. Hops at the
+  // same setting cruised up to 44% apart.
+  function planCruise(distance, speed, rampUpMs = 900, rampDownMs = 700) {
+    const v = Math.max(speed, 1) / 1000;                  // px per ms
+    const rampDist = (v * (rampUpMs + rampDownMs)) / 2;   // area under both ramp triangles
+    if (distance <= rampDist) {
+      // Too short to reach cruise: shrink both ramps by one factor so the ship still
+      // accelerates at the standard RATE and simply tops out lower (peak = s * speed).
+      const s = Math.sqrt(Math.max(distance, 0) / Math.max(rampDist, 1e-6));
+      const span = Math.max(rampUpMs * s + rampDownMs * s, 1);
+      return {
+        duration: Math.max(span, CONFIG.minCruiseDurationMs),
+        rampUp: (rampUpMs * s) / span,
+        rampDown: (rampDownMs * s) / span,
+      };
+    }
+    const duration = rampUpMs + rampDownMs + (distance - rampDist) / v;
+    return {duration, rampUp: rampUpMs / duration, rampDown: rampDownMs / duration};
+  }
+
+  // Plan a whole hop as a time → distance-along-the-curve mapping, so the cruise asks one
+  // question per frame ("how far along am I at this many ms?") whether or not it boosts.
+  //
+  // Hops up to the flight window (speed x CONFIG.cruiseWindowMs, with the trigger margin) fly
+  // planCruise's trapezoid: peak velocity exactly the slider. Longer hops BURN: the ship lights
+  // its drive and covers everything but the final window on the SAME curve, accelerating from
+  // rest and decelerating smoothly back to the slider speed at the handoff, then flies the
+  // window at the slider speed and lands on the usual ramp. The burn is a cubic Hermite in
+  // time (zero velocity at ignition, exactly slider velocity at the handoff), so position and
+  // velocity are both continuous: the ship never skips. It used to — the old boost scrolled the
+  // page and moved the ship tens of thousands of pixels in one frame, which read as the ship
+  // teleporting. boostMs is capped, so the longest hop still costs a bounded amount of time.
+  function planHop(distance, speed, rampUpMs = 900, rampDownMs = 700) {
+    const v = Math.max(speed, 1) / 1000;   // px per ms
+    const windowPx = Math.max(v * CONFIG.cruiseWindowMs, CONFIG.minCruiseWindowPx);
+    if (distance <= windowPx * CONFIG.boostTriggerFactor) {
+      const {duration, rampUp, rampDown} = planCruise(distance, speed, rampUpMs, rampDownMs);
+      return {
+        duration,
+        boostMs: 0,
+        turnMs: rampUp * duration,
+        distanceAt: (ms) => distance * trapezoidDistance(ms / duration, rampUp, rampDown),
+      };
+    }
+
+    const burn = distance - windowPx;
+    // Average burn speed at least boostSpeedFactor x the slider, within the time bounds — and
+    // never so long that the Hermite would have to back up to meet the handoff velocity
+    // (monotonic only while burn >= v * boostMs / 3).
+    const boostMs = Math.min(
+      clamp(burn / (v * CONFIG.boostSpeedFactor), CONFIG.boostMinMs, CONFIG.boostMaxMs),
+      (3 * burn) / v);
+    const flatMs = Math.max(0, windowPx / v - rampDownMs / 2);
+    const handoff = v * boostMs;   // the Hermite's end tangent, in τ units
+    return {
+      duration: boostMs + flatMs + rampDownMs,
+      boostMs,
+      turnMs: boostMs * 0.35,
+      distanceAt(ms) {
+        if (ms <= boostMs) {
+          const t = clamp(ms / boostMs, 0, 1);
+          return burn * (3 * t * t - 2 * t * t * t) + handoff * (t * t * t - t * t);
+        }
+        const cruiseMs = ms - boostMs;
+        if (cruiseMs <= flatMs) return burn + v * cruiseMs;
+        const q = Math.min(cruiseMs - flatMs, rampDownMs);
+        return Math.min(distance, burn + v * flatMs + v * q - (v * q * q) / (2 * rampDownMs));
       },
     };
   }
