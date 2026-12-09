@@ -1,11 +1,12 @@
 #!/bin/bash
 # Runs ON the API host, sent over SSM by `scripts/aws/wikinaut_aws.py deploy-app`.
 # Env: IMAGE (ECR image URI with tag), REGISTRY (ECR registry host), AWS_REGION,
-#      UNIT_B64 (base64 of infra/aws/wikinaut.service).
+#      UNIT_B64 (base64 of infra/aws/wikinaut.service), ORIGIN_SECRET_PARAM (SSM name of the
+#      CloudFront origin secret; the app rejects /paths requests that lack it).
 # Installs/updates the service unit, pulls the image, seeds the search log on first deploy,
 # and restarts the API if a graph is loaded.
 set -euo pipefail
-: "${IMAGE:?}" "${REGISTRY:?}" "${AWS_REGION:?}" "${UNIT_B64:?}"
+: "${IMAGE:?}" "${REGISTRY:?}" "${AWS_REGION:?}" "${UNIT_B64:?}" "${ORIGIN_SECRET_PARAM:?}"
 
 mountpoint -q /data || { echo "[ERROR] /data is not mounted"; exit 1; }
 
@@ -15,6 +16,10 @@ docker pull -q "$IMAGE"
 
 mkdir -p /etc/wikinaut
 printf 'IMAGE=%s\nAWS_REGION=%s\n' "$IMAGE" "$AWS_REGION" > /etc/wikinaut/image.env
+ORIGIN_SECRET=$(aws ssm get-parameter --region "$AWS_REGION" --name "$ORIGIN_SECRET_PARAM" \
+  --query Parameter.Value --output text)
+[ -n "$ORIGIN_SECRET" ] || { echo "[ERROR] Empty origin secret in $ORIGIN_SECRET_PARAM"; exit 1; }
+(umask 077 && printf 'WIKINAUT_ORIGIN_SECRET=%s\n' "$ORIGIN_SECRET" > /etc/wikinaut/app.env)
 echo "$UNIT_B64" | base64 -d > /etc/systemd/system/wikinaut.service
 systemctl daemon-reload
 systemctl enable wikinaut > /dev/null 2>&1

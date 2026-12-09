@@ -25,6 +25,7 @@ import datetime
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -51,6 +52,11 @@ REQUIRED_DUMP_JOBS = ('pagetable', 'pagelinkstable', 'linktargettable', 'redirec
 # Paths whose committed state a graph build is made from; a build from a dirty tree would not
 # be reproducible from the git sha recorded in its manifest.
 BUILD_SOURCE_PATHS = ('scripts', 'sdow', 'sql', 'infra', 'requirements.txt')
+
+# SSM parameter holding the secret CloudFront sends to the origin as X-Origin-Verify. Only our
+# distribution knows it, so the app can tell our traffic from other distributions' (the security
+# group necessarily admits all of CloudFront).
+ORIGIN_SECRET_PARAMETER = '/wikinaut/origin-secret'
 
 BUILD_MAX_HOURS = 8
 SEARCHES_IMPORT_KEY = 'graphs/_imports/searches.sqlite'
@@ -225,7 +231,23 @@ def pick_availability_zone(aws, instance_types):
   return usable[0]
 
 
+def ensure_origin_secret(aws):
+  """Creates the CloudFront origin secret on first use; never changes an existing one."""
+  ssm = aws.client('ssm')
+  try:
+    ssm.get_parameter(Name=ORIGIN_SECRET_PARAMETER)
+    return
+  except ClientError as error:
+    if error.response['Error']['Code'] != 'ParameterNotFound':
+      raise
+  ssm.put_parameter(
+      Name=ORIGIN_SECRET_PARAMETER, Type='String', Value=secrets.token_urlsafe(32),
+      Description='Wikinaut: CloudFront X-Origin-Verify secret (see infra/aws/wikinaut.yaml)')
+  info('Created the origin secret {0}'.format(ORIGIN_SECRET_PARAMETER))
+
+
 def cmd_deploy_stack(aws, args):
+  ensure_origin_secret(aws)
   stack = aws.describe_stack()
   current = {p['ParameterKey']: p['ParameterValue']
              for p in (stack or {}).get('Parameters', [])}
@@ -249,6 +271,7 @@ def cmd_deploy_stack(aws, args):
       'BuildInstanceType': build_type,
       'CloudFrontPrefixListId': cloudfront_prefix_list_id(aws),
       'AvailabilityZone': zone,
+      'OriginSecretParameter': ORIGIN_SECRET_PARAMETER,
   }
   info('Deploying stack {0} in {1}: {2}'.format(aws.stack_name, aws.region, parameters))
   run(aws.cli_base() + [
@@ -297,6 +320,7 @@ def cmd_deploy_app(aws, args):
     unit_b64 = base64.b64encode(unit_file.read()).decode()
   ok = aws.run_on_host('host_deploy_app.sh', {
       'IMAGE': image, 'REGISTRY': registry, 'AWS_REGION': aws.region, 'UNIT_B64': unit_b64,
+      'ORIGIN_SECRET_PARAM': ORIGIN_SECRET_PARAMETER,
   }, timeout_seconds=900)
   if not ok:
     fail('deploy-app failed on the host')

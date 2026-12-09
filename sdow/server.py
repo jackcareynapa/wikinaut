@@ -2,9 +2,12 @@
 Server web framework.
 """
 
-import time
+import hmac
+import ipaddress
 import logging
+import os
 import sqlite3
+import time
 
 from flask_cors import CORS
 from flask_compress import Compress
@@ -36,6 +39,18 @@ MAX_TITLE_LENGTH = 256
 # and the userscript caches per-route lookups.
 PATHS_RATE_LIMIT = '30 per minute, 500 per hour'
 
+# Shared secret CloudFront adds to every origin request as X-Origin-Verify (see
+# infra/aws/wikinaut.yaml). The origin's security group admits CloudFront as a whole, which
+# includes distributions in other accounts, so this is what proves a request came through OUR
+# distribution, and only then is its CloudFront-Viewer-Address worth trusting. Unset (local
+# dev, tests, self-hosting without CloudFront) disables the check.
+ORIGIN_SECRET = os.environ.get('WIKINAUT_ORIGIN_SECRET') or None
+ORIGIN_SECRET_HEADER = 'X-Origin-Verify'
+
+# IPv6 clients are rate-limited per /64: a single subscriber is routinely handed a whole /64
+# (or more), so keying on the full address would give one client 2^64 fresh buckets.
+IPV6_LIMIT_PREFIX = 64
+
 # Without this, INFO-level messages (the CSR-vs-fallback line below, slow-query context, ...)
 # are silently dropped under gunicorn: Python's last-resort handler only emits WARNING+.
 logging.basicConfig(level=logging.INFO)
@@ -60,28 +75,48 @@ CORS(app)
 Compress(app)
 
 
+def _has_origin_secret():
+  '''Whether the request carries this deployment's CloudFront origin secret.'''
+  presented = request.headers.get(ORIGIN_SECRET_HEADER, '')
+  return hmac.compare_digest(presented.encode(), ORIGIN_SECRET.encode())
+
+
+def _limiter_key(address):
+  '''Collapses an IPv6 address to its /64 network; IPv4 (and unparseable values) pass through.'''
+  try:
+    parsed = ipaddress.ip_address(address)
+  except ValueError:
+    return address
+  if parsed.version == 4:
+    return str(parsed)
+  if parsed.ipv4_mapped is not None:
+    return str(parsed.ipv4_mapped)
+  return str(ipaddress.ip_network('{0}/{1}'.format(parsed, IPV6_LIMIT_PREFIX), strict=False))
+
+
 def client_ip():
-  '''Returns the calling client's IP address.
+  '''Returns the rate-limiter key for the calling client: its IP, or its IPv6 /64.
 
   The app runs behind CloudFront, so remote_addr is a CloudFront edge, not the caller; keying
   the rate limiter on it would lump every user into a single bucket. CloudFront sends the real
   peer as CloudFront-Viewer-Address ("<ip>:<port>"; IPv6 addresses contain colons too, so only
-  the last one separates the port). The origin only accepts traffic from CloudFront, and
-  CloudFront sets that header itself, so a caller cannot forge it.
+  the last one separates the port). CloudFront sets that header itself, but any distribution can
+  reach the origin, so it is only trusted on requests carrying the origin secret (when one is
+  configured; /paths rejects requests without it anyway).
 
   X-Forwarded-For is the fallback for other single-proxy deployments. Take the LAST entry: it is
   the one the proxy appended. Everything before it was supplied by the caller and can say
   anything, so keying on the first entry would let one client mint a fresh bucket per request.
   '''
   viewer_address = request.headers.get('CloudFront-Viewer-Address')
-  if viewer_address:
-    return viewer_address.rsplit(':', 1)[0]
+  if viewer_address and (ORIGIN_SECRET is None or _has_origin_secret()):
+    return _limiter_key(viewer_address.rsplit(':', 1)[0])
 
   forwarded_for = request.headers.get('X-Forwarded-For')
   if forwarded_for:
-    return forwarded_for.split(',')[-1].strip()
+    return _limiter_key(forwarded_for.split(',')[-1].strip())
 
-  return request.remote_addr or 'unknown'
+  return _limiter_key(request.remote_addr or 'unknown')
 
 
 # Per-client throttle on the expensive endpoint. Storage is in-process, so each gunicorn
@@ -89,6 +124,22 @@ def client_ip():
 # accepted deliberately, since a shared store would mean running Redis for a single-machine
 # app. Only /paths is limited: /ok must stay free for health checks and graph-date lookups.
 limiter = Limiter(key_func=client_ip, app=app, storage_uri='memory://')
+
+
+@app.before_request
+def require_origin_secret():
+  '''Rejects /paths requests that did not come through this deployment's CloudFront.
+
+  /ok stays open: it is cheap, and the host's own health checks call it on localhost.
+  '''
+  if ORIGIN_SECRET is None or request.path == '/ok':
+    return None
+  if not _has_origin_secret():
+    return jsonify({
+        'error': 'Requests must come through the Wikinaut API endpoint.',
+        'code': 'forbidden',
+    }), 403
+  return None
 
 
 @app.errorhandler(500)

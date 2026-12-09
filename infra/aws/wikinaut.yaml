@@ -33,6 +33,13 @@ Parameters:
   AvailabilityZone:
     Type: AWS::EC2::AvailabilityZone::Name
     Description: AZ for the subnet, the API host and its data volume; must offer both types.
+  OriginSecretParameter:
+    Type: String
+    Default: /wikinaut/origin-secret
+    Description: >-
+      SSM String parameter holding the secret CloudFront sends as X-Origin-Verify. The security
+      group admits ALL CloudFront distributions (other accounts' too); this header is what proves
+      a request came through ours. wikinaut_aws.py creates it before the first deploy.
   DataVolumeSizeGiB:
     Type: Number
     Default: 50
@@ -192,6 +199,9 @@ Resources:
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents, logs:DescribeLogStreams]
                 Resource: !GetAtt ApiLogGroup.Arn
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${OriginSecretParameter}'
 
   ApiInstanceProfile:
     Type: AWS::IAM::InstanceProfile
@@ -371,6 +381,10 @@ Resources:
               - - 'ec2-'
                 - !Join ['-', !Split ['.', !Ref ApiElasticIp]]
                 - !Sub '.${AWS::Region}.compute.amazonaws.com'
+            # Proves to the app that a request came through THIS distribution (sdow/server.py).
+            OriginCustomHeaders:
+              - HeaderName: X-Origin-Verify
+                HeaderValue: !Sub '{{resolve:ssm:${OriginSecretParameter}}}'
             CustomOriginConfig:
               HTTPPort: 80
               OriginProtocolPolicy: http-only

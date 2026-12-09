@@ -13,9 +13,11 @@ ConditionPathExists=/data/sdow.sqlite
 
 [Service]
 EnvironmentFile=/etc/wikinaut/image.env
+# app.env (mode 600, written by deploy-app) carries WIKINAUT_ORIGIN_SECRET into the container.
 ExecStartPre=-/usr/bin/docker rm -f wikinaut
 ExecStart=/usr/bin/docker run --rm --name wikinaut \
   -p 80:8080 -v /data:/data \
+  --env-file /etc/wikinaut/app.env \
   --log-driver awslogs \
   --log-opt awslogs-region=${AWS_REGION} \
   --log-opt awslogs-group=/wikinaut/api \
