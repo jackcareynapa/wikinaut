@@ -17,7 +17,7 @@ Parameters:
     AllowedValues: [t4g.micro, t4g.small, t4g.medium, t4g.large]
     Description: >-
       Graviton instance for the API. t4g.small (2 GB) keeps the ~1.3 GB of CSR arrays in page
-      cache; t4g.micro (1 GB) matches the old Fly machine.
+      cache; t4g.micro (1 GB) saves about $6/month but leaves little room for it.
   BuildInstanceType:
     Type: String
     Default: r6gd.2xlarge

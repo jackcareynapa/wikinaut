@@ -29,7 +29,9 @@ import secrets
 import shlex
 import shutil
 import subprocess
+import sqlite3
 import sys
+import tempfile
 import time
 import urllib.request
 
@@ -532,12 +534,35 @@ def cmd_rollback_graph(aws, args):
   info('Public /ok: {0}'.format(aws.public_ok()))
 
 
+def consolidate_sqlite(path, out_path):
+  """Writes a single-file copy of a SQLite database to out_path, with any write-ahead log folded in.
+
+  A copy of a live database's main file alone can be missing its newest rows: in WAL mode they
+  sit in the -wal file beside it until a checkpoint. SQLite's backup API reads through the WAL.
+  """
+  source = sqlite3.connect(path)
+  try:
+    target = sqlite3.connect(out_path)
+    try:
+      source.backup(target)
+      target.execute('PRAGMA journal_mode = DELETE')
+    finally:
+      target.close()
+  finally:
+    source.close()
+
+
 def cmd_import_searches(aws, args):
   if not os.path.isfile(args.file):
     fail('{0} not found'.format(args.file))
   bucket = aws.outputs['BucketName']
   s3 = aws.client('s3')
-  s3.upload_file(args.file, bucket, SEARCHES_IMPORT_KEY)
+  with tempfile.TemporaryDirectory() as scratch:
+    upload = os.path.join(scratch, 'searches.sqlite')
+    consolidate_sqlite(args.file, upload)
+    rows = sqlite3.connect(upload).execute('SELECT COUNT(*) FROM searches').fetchone()[0]
+    info('Uploading {0} search rows'.format(rows))
+    s3.upload_file(upload, bucket, SEARCHES_IMPORT_KEY)
   script = (
       'set -euo pipefail\n'
       'systemctl stop wikinaut || true\n'
