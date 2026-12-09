@@ -59,6 +59,11 @@ BUILD_SOURCE_PATHS = ('scripts', 'sdow', 'sql', 'infra', 'requirements.txt')
 ORIGIN_SECRET_PARAMETER = '/wikinaut/origin-secret'
 
 BUILD_MAX_HOURS = 8
+
+# Tried in order when the launch template's type has no capacity in the subnet's AZ. Each needs
+# ~64 GB of RAM, an NVMe instance-store disk of 250 GB or more, arm64, and at most 8 vCPUs (the
+# default on-demand vCPU quota of 16, minus the API host).
+BUILD_FALLBACK_INSTANCE_TYPES = ('r7gd.2xlarge',)
 SEARCHES_IMPORT_KEY = 'graphs/_imports/searches.sqlite'
 
 
@@ -417,7 +422,7 @@ def cmd_build_graph(aws, args):
     fail('build_userdata.sh is missing its # @@PARAMS@@ line')
   userdata = userdata.replace('# @@PARAMS@@', exports, 1)
 
-  instance = aws.client('ec2').run_instances(
+  launch = dict(
       LaunchTemplate={'LaunchTemplateId': aws.outputs['BuildLaunchTemplateId'],
                       'Version': '$Latest'},
       MinCount=1, MaxCount=1, UserData=userdata,
@@ -425,7 +430,21 @@ def cmd_build_graph(aws, args):
           {'Key': 'Name', 'Value': 'wikinaut-graph-build'},
           {'Key': 'WikinautDumpDate', 'Value': date},
           {'Key': 'WikinautGitSha', 'Value': sha},
-      ]}])['Instances'][0]
+      ]}])
+  instance = None
+  for instance_type in (None,) + BUILD_FALLBACK_INSTANCE_TYPES:
+    overrides = {'InstanceType': instance_type} if instance_type else {}
+    try:
+      instance = aws.client('ec2').run_instances(**launch, **overrides)['Instances'][0]
+      break
+    except ClientError as error:
+      if error.response['Error']['Code'] != 'InsufficientInstanceCapacity':
+        raise
+      info('No capacity for {0}; trying the next build instance type'.format(
+          instance_type or 'the launch template\'s type'))
+  if instance is None:
+    fail('No build instance capacity in the subnet\'s AZ for any of the build types; try again '
+         'later (the source tarball is uploaded, so a retry is quick)')
 
   info('Launched build box {0} ({1}) for dump {2}. It terminates itself when done, failed, or '
        'after {3} h.'.format(instance['InstanceId'], instance['InstanceType'], date,
