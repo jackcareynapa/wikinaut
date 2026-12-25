@@ -66,6 +66,10 @@
     routeSketchMs: 900,
     trailFadeMs: 1100,
     panelReservePx: 120,
+    // The cover drawn over a page change (JumpCover). Only a jump this recent may draw one, so a
+    // stale active route (a duplicated tab, a restored session) never veils an ordinary page load.
+    coverMaxAgeMs: 15000,
+    coverLimitMs: 6000,         // it removes itself after this, whatever the page is doing
     cameraKneePx: 180,          // how gradually the cruise camera starts and stops scrolling at
                                 // the top and bottom of the document (see softClamp)
     journeyPortalZ: 2147483646,

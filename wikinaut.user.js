@@ -11,7 +11,7 @@
 // @connect      d1kd44jq43ent8.cloudfront.net
 // @connect      en.wikipedia.org
 // @connect      localhost
-// @run-at       document-idle
+// @run-at       document-start
 // ==/UserScript==
 //
 // GENERATED FILE — do not edit. Built from src/ by scripts/build_userscript.py; edit the
@@ -95,6 +95,10 @@
     routeSketchMs: 900,
     trailFadeMs: 1100,
     panelReservePx: 120,
+    // The cover drawn over a page change (JumpCover). Only a jump this recent may draw one, so a
+    // stale active route (a duplicated tab, a restored session) never veils an ordinary page load.
+    coverMaxAgeMs: 15000,
+    coverLimitMs: 6000,         // it removes itself after this, whatever the page is doing
     cameraKneePx: 180,          // how gradually the cruise camera starts and stops scrolling at
                                 // the top and bottom of the document (see softClamp)
     journeyPortalZ: 2147483646,
@@ -195,7 +199,28 @@
   // steel glints (single-use FX shading), and .wikinaut-reveal-pulse (animates article
   // containers outside the var hosts). SVG presentation attributes can't resolve var() —
   // renderSvg and renderRoute interpolate from PALETTE directly instead.
+  //
+  // The jump veil is its own string because two hosts need it: the departing page (inside CSS)
+  // and the arriving page's JumpCover, which is drawn before CSS is injected. It matches the page
+  // color of Wikipedia's light and dark themes, so neither end of the jump blinks.
+  const JUMP_VEIL_CSS = `
+    .wikinaut-jump-veil { position: fixed; inset: 0; pointer-events: none; background: #ffffff; }
+    html.skin-theme-clientpref-night .wikinaut-jump-veil { background: #101418; }
+    @media (prefers-color-scheme: dark) {
+      html.skin-theme-clientpref-os .wikinaut-jump-veil { background: #101418; }
+    }`;
+
   const CSS = `
+    ${JUMP_VEIL_CSS}
+    /* Departing page: the veil closes over the last 40% of the jump, under the console. */
+    #wikinaut-root > .wikinaut-jump-veil {
+      z-index: 2147482999;
+      opacity: 0;
+      animation: wikinaut-veil-in calc(${CONFIG.jumpDurationMs * 0.4}ms * var(--wn-tempo, 1)) ease-in
+        calc(${CONFIG.jumpDurationMs * 0.6}ms * var(--wn-tempo, 1)) forwards;
+    }
+    @keyframes wikinaut-veil-in { to { opacity: 1; } }
+
     #wikinaut-root,
     #wikinaut-root * {
       box-sizing: border-box;
@@ -1183,12 +1208,13 @@
     #wikinaut-panel > * { transition: opacity 220ms ease; }
     #wikinaut-panel[data-jumping="true"] {
       pointer-events: none;
+      z-index: 2147483647;   /* over the hyperspace field, so the flash can't bury the key */
       background: transparent;
       border-color: transparent;
       box-shadow: none;
     }
     #wikinaut-panel[data-jumping="true"]::after { opacity: 0; }
-    #wikinaut-panel[data-jumping="true"] > :not(#wikinaut-begin-button) { opacity: 0.08; }
+    #wikinaut-panel[data-jumping="true"] > :not(#wikinaut-begin-button, #wikinaut-launchpad) { opacity: 0.08; }
     #wikinaut-panel[data-jumping="true"] > #wikinaut-begin-button { pointer-events: auto; }
 
     /* ── Link-anchored FX (reticle lock + landing burst) ──────────────────
@@ -3361,6 +3387,112 @@
     },
   };
 
+  // ─── Jump cover (hides the page change) ──────────────────────────────────────
+  // Between the link click and a settled next article the browser is busy laying the page out,
+  // and anything the main thread animates freezes with it (100ms+ gaps, right as the ship dropped
+  // out of warp). So the wait is dressed as part of the jump: from document-start, a veil in the
+  // page's own color with stars drifting out of the jump point. Its motion is transform/opacity
+  // keyframes only, which the compositor keeps running while the main thread is blocked.
+  //
+  // It is drawn long before init(), so it carries its own styles and, until the console exists,
+  // its own Abort key. Two star layers, no mix-blend-mode, no will-change: heavier fields measurably
+  // stalled the jump (see the warp-streak note in styles.js).
+  const JumpCover = {
+    _el: null,
+    _limit: 0,
+
+    // x/y: the jump point in viewport px. onAbort: the caller's, because this module may not
+    // touch route state.
+    show({x, y, onAbort}) {
+      if (JumpCover._el) return;
+      const color = Settings.colorway().base;
+      const cover = document.createElement('div');
+      cover.id = 'wikinaut-jump-cover';
+      cover.style.setProperty('--wn-cover-x', `${Math.round(x)}px`);
+      cover.style.setProperty('--wn-cover-y', `${Math.round(y)}px`);
+      const style = document.createElement('style');
+      style.textContent = `${JUMP_VEIL_CSS}
+        #wikinaut-jump-cover {
+          position: fixed; inset: 0; z-index: 2147482999; overflow: hidden;
+          pointer-events: none; transition: opacity ${beat(260)}ms ease;
+        }
+        #wikinaut-jump-cover .wikinaut-cover-bloom {
+          position: absolute; left: var(--wn-cover-x); top: var(--wn-cover-y);
+          width: 44vmax; height: 44vmax; margin: -22vmax 0 0 -22vmax; border-radius: 50%;
+          background: radial-gradient(circle, #ffffff 0%, ${rgbaFromHex(color, 0.55)} 34%, transparent 72%);
+          animation: wikinaut-cover-bloom ${beat(900)}ms ease-out both;
+        }
+        #wikinaut-jump-cover .wikinaut-cover-stars {
+          position: absolute; inset: 0; opacity: 0;
+          transform-origin: var(--wn-cover-x) var(--wn-cover-y);
+          animation: wikinaut-cover-drift 1800ms linear infinite;
+        }
+        #wikinaut-jump-cover svg { position: absolute; left: var(--wn-cover-x); top: var(--wn-cover-y); overflow: visible; }
+        #wikinaut-jump-cover .wikinaut-cover-stars + .wikinaut-cover-stars { animation-delay: -900ms; }
+        @keyframes wikinaut-cover-bloom { from { transform: scale(1); opacity: 1; } to { transform: scale(0.5); opacity: 0; } }
+        @keyframes wikinaut-cover-drift {
+          0% { transform: scale(1); opacity: 0; } 35% { opacity: 1; } 100% { transform: scale(2.4); opacity: 0; }
+        }
+        #wikinaut-jump-cover button {
+          position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%);
+          padding: 9px 16px; border: 1px solid ${PALETTE.signal}; border-radius: 3px;
+          background: ${PALETTE.bg}; color: ${PALETTE.signal}; cursor: pointer; pointer-events: auto;
+          font: 600 10px ${TYPE.label}; letter-spacing: 0.16em; text-transform: uppercase;
+        }`;
+      const layer = (cls) => {
+        const el = document.createElement('div');
+        el.className = cls;
+        el.setAttribute('aria-hidden', 'true');
+        return el;
+      };
+      const stars = () => {
+        const el = layer('wikinaut-cover-stars');
+        el.innerHTML = JumpCover._field(color);
+        return el;
+      };
+      const abort = document.createElement('button');
+      abort.type = 'button';
+      abort.textContent = 'Abort';
+      abort.setAttribute('aria-label', 'Abort flight');
+      abort.addEventListener('click', onAbort);
+      cover.append(style, layer('wikinaut-jump-veil'), stars(), stars(), layer('wikinaut-cover-bloom'), abort);
+      document.documentElement.append(cover);
+      JumpCover._el = cover;
+      // A page that never finishes loading must still be readable.
+      JumpCover._limit = window.setTimeout(JumpCover.hide, CONFIG.coverLimitMs);
+    },
+
+    // One layer's stars: short streaks scattered at random and all pointing away from the jump
+    // point (the svg's origin), so scaling the layer reads as flying forward. A tiled background
+    // was cheaper to write and looked like polka-dot wallpaper.
+    _field(color) {
+      let lines = '';
+      for (let i = 0; i < 130; i += 1) {
+        const a = Math.random() * Math.PI * 2;
+        const from = 60 + Math.random() * 900;
+        const to = from + 3 + from * 0.045 * Math.random();
+        const at = (r) => `${(Math.cos(a) * r).toFixed(1)} ${(Math.sin(a) * r).toFixed(1)}`;
+        lines += `<path d="M${at(from)}L${at(to)}" stroke-width="${(0.8 + Math.random() * 1.6).toFixed(1)}" opacity="${(0.35 + Math.random() * 0.65).toFixed(2)}"/>`;
+      }
+      return `<svg width="1" height="1" fill="none" stroke="${color}" stroke-linecap="round">${lines}</svg>`;
+    },
+
+    // The console is up and carries the real Abort key.
+    dropAbort() {
+      JumpCover._el?.querySelector('button')?.remove();
+    },
+
+    hide() {
+      const cover = JumpCover._el;
+      if (!cover) return;
+      JumpCover._el = null;
+      window.clearTimeout(JumpCover._limit);
+      cover.querySelector('button')?.remove();
+      cover.style.opacity = '0';
+      window.setTimeout(() => cover.remove(), beat(260));
+    },
+  };
+
   // ─── Dock (idle ship home, near the console) ──────────────────────────────────
 
   function panelChromeTop() {
@@ -3702,14 +3834,9 @@
         const isFinal = currentIndex >= state.route.length - 1;
         const nextTitle = isFinal ? null : state.route[currentIndex + 1];
 
-        // Drop out of warp where the previous jump entered, so the ship/portal reappear in
-        // the same screen spot they left from — and run the link scan UNDER the arrival
-        // hold instead of after it: the warp-in starts first (so the FX hits the screen
-        // before the heavy synchronous querySelectorAll pass), then the scan (plus any
-        // redirect-alias fetch on a miss) overlaps it. arrive() never scrolls or touches
-        // the article DOM, so the two can't fight; the catch wrapper keeps a scan failure
-        // from surfacing as an unhandled rejection if resume() throws before the await.
-        const arrivePromise = state.entry ? Transition.arrive(state.entry) : null;
+        // The scan starts first, so its synchronous querySelectorAll pass lands under the jump
+        // cover, not on top of the ship's arrival. The catch wrapper keeps a scan failure from
+        // surfacing as an unhandled rejection if resume() throws before the await.
         if (nextTitle) setStatus(`Scanning for ${nextTitle}…`);
         // On the launch page beginWalk already scanned for this hop during the countdown, so the
         // ship can fly the moment it clears the pad instead of hovering through a scan.
@@ -3743,8 +3870,14 @@
           if (upcoming) Routing.fetchRedirectAliases(upcoming).catch(() => {});
         }
 
-        if (arrivePromise) {
-          await arrivePromise;
+        // Drop out of warp where the previous jump entered, so the ship/portal reappear in the
+        // same screen spot they left from, but only once the page has stopped dropping frames:
+        // the browser is still laying the article out here, and a warp-in started now freezes.
+        if (state.entry) {
+          if (!prefersReducedMotion()) await steadyFrames();
+          Traversal.checkpoint();
+          JumpCover.hide();
+          await Transition.arrive(state.entry);
           Traversal.checkpoint();
           // Consume the entry once used.
           Storage.saveRoute(state.route, {active: true, currentIndex});
@@ -3815,10 +3948,17 @@
         // Retire this flight's generation FIRST: any frame callback still in flight sees the
         // change on its next tick and stops driving the page.
         runtime.flightGeneration += 1;
-        LinkFx.clearReticle();
-        JourneyPortal.deactivate();
-        if (dom.panel) delete dom.panel.dataset.jumping;  // un-fade if a jump aborted
         runtime.isWalking = false;
+        // Past the link click this page is only waiting to be replaced, and its last frame must
+        // hold until it is. Tidying up here popped the console back and, by re-parenting the jump
+        // layer, restarted the whole hyperspace field from nothing in front of the player. An
+        // abort (or a back/forward restore) still sweeps everything through _clearFlightFx.
+        if (!runtime.navigating) {
+          LinkFx.clearReticle();
+          JumpCover.hide();   // off-course, stalled, or no entry point: never leave a page veiled
+          JourneyPortal.deactivate();
+          if (dom.panel) delete dom.panel.dataset.jumping;  // un-fade if a jump aborted
+        }
       }
     },
 
@@ -3891,6 +4031,7 @@
       Storage.saveRoute(route, {
         active: true,
         currentIndex: currentIndex + 1,
+        jumpAt: Date.now(),
         entry: {
           x: anchor.slitX - CONFIG.figureSize / 2,
           y: anchor.slitY - CONFIG.figureSize / 2,
@@ -4182,6 +4323,7 @@
       Storage.saveRoute(route, {
         active: true,
         currentIndex: nextIndex,
+        jumpAt: Date.now(),
         entry: Traversal.shipEntry(),
       });
 
@@ -4299,6 +4441,8 @@
       LaunchSequence.hideDigit();
       Figure.hide();
       Trail.clear();
+      JumpCover.hide();
+      Transition.clearVeil();
       if (dom.ripLayer) {
         dom.ripLayer.dataset.open = 'false';
         dom.ripLayer.replaceChildren();
@@ -4840,7 +4984,20 @@
       core.dataset.mode = mode;
 
       dom.ripLayer.append(tunnel, warp, ring, flash, core);
+
+      // The old page ends on the look the next one opens with (JumpCover).
+      if (mode === 'depart') {
+        Transition.clearVeil();
+        const veil = document.createElement('div');
+        veil.className = 'wikinaut-jump-veil';
+        veil.setAttribute('aria-hidden', 'true');
+        dom.root.append(veil);
+      }
       return Transition._fieldToken;
+    },
+
+    clearVeil() {
+      dom.root?.querySelector(':scope > .wikinaut-jump-veil')?.remove();
     },
 
     // A shorter, amber-tinted warp for the degraded "couldn't find the link, jumping by
@@ -5045,6 +5202,29 @@
           return false;
         }
         if (progress < 1) return true;
+        resolve();
+        return false;
+      });
+    });
+  }
+
+  // Wait for the page to stop dropping frames: resolves after `count` consecutive frames under
+  // `maxFrameMs`, or at `limitMs` regardless. The limit bounds the machine's work, not a cinematic
+  // hold, so it does not go through beat().
+  function steadyFrames({count = 5, maxFrameMs = 50, limitMs = 900} = {}) {
+    return new Promise((resolve, reject) => {
+      let start = null;
+      let last = null;
+      let run = 0;
+      FxLoop.add((now) => {
+        if (runtime.abortRequested) {
+          reject(new FlightAbandoned());
+          return false;
+        }
+        if (start === null) start = now;
+        else run = now - last < maxFrameMs ? run + 1 : 0;
+        last = now;
+        if (run < count && now - start < limitMs) return true;
         resolve();
         return false;
       });
@@ -5515,6 +5695,7 @@
     Settings.load();
     injectStyles();
     createRoot();
+    JumpCover.dropAbort();
     reserveScrollRoom();
     Phase.set(PHASES.IDLE);
     bindEvents();
@@ -5562,8 +5743,42 @@
       }
     }
 
+    // Anything but a flight about to resume leaves the page uncovered.
+    if (!state?.active || !state.route?.length) JumpCover.hide();
+
     updateChartGate();
   }
 
-  init();
+  // Runs at document-start, long before the DOM is ready: if this page is the far side of a jump
+  // made moments ago, cover it until the flight can pick up. Every other page load draws nothing.
+  function coverArrival() {
+    const state = Storage.load();
+    const age = Date.now() - state?.jumpAt;
+    if (!state?.active || !(age >= 0 && age < CONFIG.coverMaxAgeMs) || prefersReducedMotion()) return;
+    Settings.load();
+    const half = CONFIG.figureSize / 2;
+    JumpCover.show({
+      x: state.entry ? state.entry.x + half : window.innerWidth / 2,
+      y: state.entry ? state.entry.y + half : window.innerHeight * 0.4,
+      onAbort: () => {
+        // Hold the course here; init() then offers it like any other saved one.
+        Storage.save({...state, active: false, entry: undefined, jumpAt: undefined});
+        JumpCover.hide();
+      },
+    });
+  }
+
+  // Some userscript managers inject before <html> exists.
+  if (document.documentElement) {
+    coverArrival();
+  } else {
+    new MutationObserver((records, observer) => {
+      if (!document.documentElement) return;
+      observer.disconnect();
+      coverArrival();
+    }).observe(document, {childList: true});
+  }
+
+  if (document.readyState !== 'loading') init();
+  else document.addEventListener('DOMContentLoaded', init, {once: true});
 })();

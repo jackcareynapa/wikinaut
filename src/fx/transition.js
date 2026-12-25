@@ -194,7 +194,20 @@
       core.dataset.mode = mode;
 
       dom.ripLayer.append(tunnel, warp, ring, flash, core);
+
+      // The old page ends on the look the next one opens with (JumpCover).
+      if (mode === 'depart') {
+        Transition.clearVeil();
+        const veil = document.createElement('div');
+        veil.className = 'wikinaut-jump-veil';
+        veil.setAttribute('aria-hidden', 'true');
+        dom.root.append(veil);
+      }
       return Transition._fieldToken;
+    },
+
+    clearVeil() {
+      dom.root?.querySelector(':scope > .wikinaut-jump-veil')?.remove();
     },
 
     // A shorter, amber-tinted warp for the degraded "couldn't find the link, jumping by

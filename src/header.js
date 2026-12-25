@@ -11,7 +11,7 @@
 // @connect      d1kd44jq43ent8.cloudfront.net
 // @connect      en.wikipedia.org
 // @connect      localhost
-// @run-at       document-idle
+// @run-at       document-start
 // ==/UserScript==
 //
 // GENERATED FILE — do not edit. Built from src/ by scripts/build_userscript.py; edit the

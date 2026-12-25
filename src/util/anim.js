@@ -36,6 +36,29 @@
     });
   }
 
+  // Wait for the page to stop dropping frames: resolves after `count` consecutive frames under
+  // `maxFrameMs`, or at `limitMs` regardless. The limit bounds the machine's work, not a cinematic
+  // hold, so it does not go through beat().
+  function steadyFrames({count = 5, maxFrameMs = 50, limitMs = 900} = {}) {
+    return new Promise((resolve, reject) => {
+      let start = null;
+      let last = null;
+      let run = 0;
+      FxLoop.add((now) => {
+        if (runtime.abortRequested) {
+          reject(new FlightAbandoned());
+          return false;
+        }
+        if (start === null) start = now;
+        else run = now - last < maxFrameMs ? run + 1 : 0;
+        last = now;
+        if (run < count && now - start < limitMs) return true;
+        resolve();
+        return false;
+      });
+    });
+  }
+
   // Wall-clock beat, scaled by the flight-speed setting. EVERY fixed cinematic hold in a flight
   // goes through this, so the whole tempo follows the slider and not just the cruise: ~1.5s of
   // fixed holds run per page (warp-in, touchdown, departure), which swamped the cruise on short

@@ -4,6 +4,7 @@
     Settings.load();
     injectStyles();
     createRoot();
+    JumpCover.dropAbort();
     reserveScrollRoom();
     Phase.set(PHASES.IDLE);
     bindEvents();
@@ -51,7 +52,41 @@
       }
     }
 
+    // Anything but a flight about to resume leaves the page uncovered.
+    if (!state?.active || !state.route?.length) JumpCover.hide();
+
     updateChartGate();
   }
 
-  init();
+  // Runs at document-start, long before the DOM is ready: if this page is the far side of a jump
+  // made moments ago, cover it until the flight can pick up. Every other page load draws nothing.
+  function coverArrival() {
+    const state = Storage.load();
+    const age = Date.now() - state?.jumpAt;
+    if (!state?.active || !(age >= 0 && age < CONFIG.coverMaxAgeMs) || prefersReducedMotion()) return;
+    Settings.load();
+    const half = CONFIG.figureSize / 2;
+    JumpCover.show({
+      x: state.entry ? state.entry.x + half : window.innerWidth / 2,
+      y: state.entry ? state.entry.y + half : window.innerHeight * 0.4,
+      onAbort: () => {
+        // Hold the course here; init() then offers it like any other saved one.
+        Storage.save({...state, active: false, entry: undefined, jumpAt: undefined});
+        JumpCover.hide();
+      },
+    });
+  }
+
+  // Some userscript managers inject before <html> exists.
+  if (document.documentElement) {
+    coverArrival();
+  } else {
+    new MutationObserver((records, observer) => {
+      if (!document.documentElement) return;
+      observer.disconnect();
+      coverArrival();
+    }).observe(document, {childList: true});
+  }
+
+  if (document.readyState !== 'loading') init();
+  else document.addEventListener('DOMContentLoaded', init, {once: true});

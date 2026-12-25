@@ -36,14 +36,9 @@
         const isFinal = currentIndex >= state.route.length - 1;
         const nextTitle = isFinal ? null : state.route[currentIndex + 1];
 
-        // Drop out of warp where the previous jump entered, so the ship/portal reappear in
-        // the same screen spot they left from — and run the link scan UNDER the arrival
-        // hold instead of after it: the warp-in starts first (so the FX hits the screen
-        // before the heavy synchronous querySelectorAll pass), then the scan (plus any
-        // redirect-alias fetch on a miss) overlaps it. arrive() never scrolls or touches
-        // the article DOM, so the two can't fight; the catch wrapper keeps a scan failure
-        // from surfacing as an unhandled rejection if resume() throws before the await.
-        const arrivePromise = state.entry ? Transition.arrive(state.entry) : null;
+        // The scan starts first, so its synchronous querySelectorAll pass lands under the jump
+        // cover, not on top of the ship's arrival. The catch wrapper keeps a scan failure from
+        // surfacing as an unhandled rejection if resume() throws before the await.
         if (nextTitle) setStatus(`Scanning for ${nextTitle}…`);
         // On the launch page beginWalk already scanned for this hop during the countdown, so the
         // ship can fly the moment it clears the pad instead of hovering through a scan.
@@ -77,8 +72,14 @@
           if (upcoming) Routing.fetchRedirectAliases(upcoming).catch(() => {});
         }
 
-        if (arrivePromise) {
-          await arrivePromise;
+        // Drop out of warp where the previous jump entered, so the ship/portal reappear in the
+        // same screen spot they left from, but only once the page has stopped dropping frames:
+        // the browser is still laying the article out here, and a warp-in started now freezes.
+        if (state.entry) {
+          if (!prefersReducedMotion()) await steadyFrames();
+          Traversal.checkpoint();
+          JumpCover.hide();
+          await Transition.arrive(state.entry);
           Traversal.checkpoint();
           // Consume the entry once used.
           Storage.saveRoute(state.route, {active: true, currentIndex});
@@ -149,10 +150,17 @@
         // Retire this flight's generation FIRST: any frame callback still in flight sees the
         // change on its next tick and stops driving the page.
         runtime.flightGeneration += 1;
-        LinkFx.clearReticle();
-        JourneyPortal.deactivate();
-        if (dom.panel) delete dom.panel.dataset.jumping;  // un-fade if a jump aborted
         runtime.isWalking = false;
+        // Past the link click this page is only waiting to be replaced, and its last frame must
+        // hold until it is. Tidying up here popped the console back and, by re-parenting the jump
+        // layer, restarted the whole hyperspace field from nothing in front of the player. An
+        // abort (or a back/forward restore) still sweeps everything through _clearFlightFx.
+        if (!runtime.navigating) {
+          LinkFx.clearReticle();
+          JumpCover.hide();   // off-course, stalled, or no entry point: never leave a page veiled
+          JourneyPortal.deactivate();
+          if (dom.panel) delete dom.panel.dataset.jumping;  // un-fade if a jump aborted
+        }
       }
     },
 
@@ -225,6 +233,7 @@
       Storage.saveRoute(route, {
         active: true,
         currentIndex: currentIndex + 1,
+        jumpAt: Date.now(),
         entry: {
           x: anchor.slitX - CONFIG.figureSize / 2,
           y: anchor.slitY - CONFIG.figureSize / 2,
@@ -516,6 +525,7 @@
       Storage.saveRoute(route, {
         active: true,
         currentIndex: nextIndex,
+        jumpAt: Date.now(),
         entry: Traversal.shipEntry(),
       });
 
@@ -633,6 +643,8 @@
       LaunchSequence.hideDigit();
       Figure.hide();
       Trail.clear();
+      JumpCover.hide();
+      Transition.clearVeil();
       if (dom.ripLayer) {
         dom.ripLayer.dataset.open = 'false';
         dom.ripLayer.replaceChildren();

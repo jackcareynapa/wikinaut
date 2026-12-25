@@ -36,6 +36,7 @@ engine/session-cache.js
 engine/prefetch.js
 
 fx/portal.js
+fx/jump-cover.js
 ui/dock.js
 fx/figure.js
 fx/launch-sequence.js

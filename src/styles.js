@@ -9,7 +9,28 @@
   // steel glints (single-use FX shading), and .wikinaut-reveal-pulse (animates article
   // containers outside the var hosts). SVG presentation attributes can't resolve var() —
   // renderSvg and renderRoute interpolate from PALETTE directly instead.
+  //
+  // The jump veil is its own string because two hosts need it: the departing page (inside CSS)
+  // and the arriving page's JumpCover, which is drawn before CSS is injected. It matches the page
+  // color of Wikipedia's light and dark themes, so neither end of the jump blinks.
+  const JUMP_VEIL_CSS = `
+    .wikinaut-jump-veil { position: fixed; inset: 0; pointer-events: none; background: #ffffff; }
+    html.skin-theme-clientpref-night .wikinaut-jump-veil { background: #101418; }
+    @media (prefers-color-scheme: dark) {
+      html.skin-theme-clientpref-os .wikinaut-jump-veil { background: #101418; }
+    }`;
+
   const CSS = `
+    ${JUMP_VEIL_CSS}
+    /* Departing page: the veil closes over the last 40% of the jump, under the console. */
+    #wikinaut-root > .wikinaut-jump-veil {
+      z-index: 2147482999;
+      opacity: 0;
+      animation: wikinaut-veil-in calc(${CONFIG.jumpDurationMs * 0.4}ms * var(--wn-tempo, 1)) ease-in
+        calc(${CONFIG.jumpDurationMs * 0.6}ms * var(--wn-tempo, 1)) forwards;
+    }
+    @keyframes wikinaut-veil-in { to { opacity: 1; } }
+
     #wikinaut-root,
     #wikinaut-root * {
       box-sizing: border-box;
@@ -997,12 +1018,13 @@
     #wikinaut-panel > * { transition: opacity 220ms ease; }
     #wikinaut-panel[data-jumping="true"] {
       pointer-events: none;
+      z-index: 2147483647;   /* over the hyperspace field, so the flash can't bury the key */
       background: transparent;
       border-color: transparent;
       box-shadow: none;
     }
     #wikinaut-panel[data-jumping="true"]::after { opacity: 0; }
-    #wikinaut-panel[data-jumping="true"] > :not(#wikinaut-begin-button) { opacity: 0.08; }
+    #wikinaut-panel[data-jumping="true"] > :not(#wikinaut-begin-button, #wikinaut-launchpad) { opacity: 0.08; }
     #wikinaut-panel[data-jumping="true"] > #wikinaut-begin-button { pointer-events: auto; }
 
     /* ── Link-anchored FX (reticle lock + landing burst) ──────────────────
