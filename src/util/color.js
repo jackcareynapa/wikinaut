@@ -56,7 +56,9 @@
   // every glow on screen agrees. Plain white/black mixes reproduce the hand-tuned gold
   // family within a few RGB points for the default accent and generalize to any hue.
   function deriveColorway(rawHex) {
-    const base = ensureReadable(rawHex, 0.15);
+    // Round-tripped so a malformed stored value can only ever become a #rrggbb: these colors are
+    // interpolated into markup and stylesheets.
+    const base = ensureReadable(rgbToHex(hexToRgb(rawHex)), 0.15);
     return {
       base,
       hot: mixHex(base, '#FFFFFF', 0.65),      // white-hot centers (≈ stock accentHot)
