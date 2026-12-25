@@ -575,6 +575,9 @@
       overflow: hidden;
       transition: max-height 300ms ease, opacity 260ms ease, margin 260ms ease;
     }
+    /* Mid-flight the chart was already open on the page the ship just left. Unfolding it again
+       slid the live Abort key ~190px, and a press that straddled the slide never became a click. */
+    #wikinaut-panel[data-resuming="true"] #wikinaut-starmap { transition: none; }
     #wikinaut-panel[data-expanded="true"] #wikinaut-starmap {
       max-height: 188px;
       opacity: 1;
@@ -5728,6 +5731,7 @@
       dom.input.value = state.targetTitle || state.route[state.route.length - 1] || '';
       // A saved course counts as a locked destination so Chart stays usable on reload.
       runtime.selectedPage = dom.input.value || null;
+      if (state.active) dom.panel.dataset.resuming = 'true';  // chart opens without its unfold
       renderRoute(
         state.route, state.currentIndex || 0, (state.currentIndex || 0) + 1, alternateRoutes(),
         runtime.routeIndex);
@@ -5737,7 +5741,10 @@
         // Start after the first paint only: two frames, not a fixed 150ms wait on every page of
         // the journey. The navbox-collapse race is handled by the ensureVisible guards at flight
         // start and touchdown, not by a delay here.
-        requestAnimationFrame(() => requestAnimationFrame(() => Traversal.resume()));
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          delete dom.panel.dataset.resuming;
+          Traversal.resume();
+        }));
       } else {
         setStatus('Saved course ready. Press Launch when ready.');
         dom.beginButton.disabled = state.route.length < 2;

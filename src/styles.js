@@ -385,6 +385,9 @@
       overflow: hidden;
       transition: max-height 300ms ease, opacity 260ms ease, margin 260ms ease;
     }
+    /* Mid-flight the chart was already open on the page the ship just left. Unfolding it again
+       slid the live Abort key ~190px, and a press that straddled the slide never became a click. */
+    #wikinaut-panel[data-resuming="true"] #wikinaut-starmap { transition: none; }
     #wikinaut-panel[data-expanded="true"] #wikinaut-starmap {
       max-height: 188px;
       opacity: 1;
