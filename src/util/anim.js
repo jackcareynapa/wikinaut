@@ -64,6 +64,16 @@
     return Math.max(min, Math.min(max, value));
   }
 
+  // clamp() with rounded corners: a quadratic blend over +/- `knee` around each limit, so the
+  // output's slope runs 0 -> 1 continuously instead of switching on in one step. It meets the hard
+  // clamp exactly outside the knees and never leaves [min, max].
+  function softClamp(value, min, max, knee) {
+    const k = Math.min(knee, (max - min) / 2);
+    if (k <= 0) return clamp(value, min, max);
+    const rise = (x) => (x <= -k ? 0 : x >= k ? x : ((x + k) * (x + k)) / (4 * k));
+    return value < (min + max) / 2 ? min + rise(value - min) : max - rise(max - value);
+  }
+
   function easeInCubic(value) {
     return value * value * value;
   }

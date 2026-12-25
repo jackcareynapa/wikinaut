@@ -66,6 +66,8 @@
     routeSketchMs: 900,
     trailFadeMs: 1100,
     panelReservePx: 120,
+    cameraKneePx: 180,          // how gradually the cruise camera starts and stops scrolling at
+                                // the top and bottom of the document (see softClamp)
     journeyPortalZ: 2147483646,
   };
 

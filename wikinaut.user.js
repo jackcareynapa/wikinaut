@@ -95,6 +95,8 @@
     routeSketchMs: 900,
     trailFadeMs: 1100,
     panelReservePx: 120,
+    cameraKneePx: 180,          // how gradually the cruise camera starts and stops scrolling at
+                                // the top and bottom of the document (see softClamp)
     journeyPortalZ: 2147483646,
   };
 
@@ -3999,7 +4001,13 @@
       // the ship starts with eases out on a smoothstep: the camera starts from rest, the ship
       // glides to the comfort line at a pace independent of its own speed, and the scroll
       // velocity is continuous throughout.
-      const offset0 = startScroll - clamp(start.y + half - restLineY, 0, maxScroll);
+      //
+      // The follow line itself is a SOFT clamp to the document. Under a hard one, a ship starting
+      // above the comfort line at the top of an article (every launch) flew down the screen over a
+      // still page, then stopped dead as the page jumped to full cruise speed within two frames.
+      const followFor = (y) =>
+        softClamp(y + half - restLineY, 0, maxScroll, CONFIG.cameraKneePx);
+      const offset0 = startScroll - followFor(start.y);
       let prevCamera = startScroll;
       let prevY = start.y;
       let prevOffset = offset0;
@@ -4055,7 +4063,7 @@
         // clamps the reel-in so the ship's center can never leave [frameTop, frameBottom]; the
         // document-edge clamp is applied last and wins — near the edges the ship traverses the
         // viewport instead.
-        const follow = clamp(y + half - restLineY, 0, maxScroll);
+        const follow = followFor(y);
         const lockT = Math.min(1, elapsed / lockMs);
         const offset = offset0 * (1 - smoothstep(lockT));
         const guardBottom = lerp(Math.max(startCenterY, frameBottom), frameBottom, lockT);
@@ -5034,6 +5042,16 @@
 
   function clamp(value, min, max) {
     return Math.max(min, Math.min(max, value));
+  }
+
+  // clamp() with rounded corners: a quadratic blend over +/- `knee` around each limit, so the
+  // output's slope runs 0 -> 1 continuously instead of switching on in one step. It meets the hard
+  // clamp exactly outside the knees and never leaves [min, max].
+  function softClamp(value, min, max, knee) {
+    const k = Math.min(knee, (max - min) / 2);
+    if (k <= 0) return clamp(value, min, max);
+    const rise = (x) => (x <= -k ? 0 : x >= k ? x : ((x + k) * (x + k)) / (4 * k));
+    return value < (min + max) / 2 ? min + rise(value - min) : max - rise(max - value);
   }
 
   function easeInCubic(value) {
