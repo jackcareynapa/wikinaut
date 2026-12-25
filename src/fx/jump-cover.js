@@ -11,6 +11,7 @@
   const JumpCover = {
     _el: null,
     _limit: 0,
+    _gone: Promise.resolve(),
 
     // x/y: the jump point in viewport px. onAbort: the caller's, because this module may not
     // touch route state.
@@ -93,13 +94,15 @@
       JumpCover._el?.querySelector('button')?.remove();
     },
 
+    // Resolves once the cover has faded and left the page (at once if there is none).
     hide() {
       const cover = JumpCover._el;
-      if (!cover) return;
+      if (!cover) return JumpCover._gone;
       JumpCover._el = null;
       window.clearTimeout(JumpCover._limit);
       cover.querySelector('button')?.remove();
       cover.style.opacity = '0';
-      window.setTimeout(() => cover.remove(), beat(260));
+      JumpCover._gone = sleep(beat(260)).then(() => cover.remove());
+      return JumpCover._gone;
     },
   };

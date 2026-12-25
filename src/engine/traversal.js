@@ -78,7 +78,10 @@
         if (state.entry) {
           if (!prefersReducedMotion()) await steadyFrames();
           Traversal.checkpoint();
-          JumpCover.hide();
+          // Wait the fade out: the arrival field drawn over a fading cover is two full-screen
+          // effects at once, which dropped frames just as the ship appeared.
+          await JumpCover.hide();
+          Traversal.checkpoint();
           await Transition.arrive(state.entry);
           Traversal.checkpoint();
           // Consume the entry once used.

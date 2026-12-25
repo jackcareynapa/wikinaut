@@ -256,11 +256,15 @@ names, exactly as when it was one file. Consequences worth knowing:
   `coverMaxAgeMs` old, and never under reduced motion; every other page load must draw nothing.
   Any new write that advances the route and navigates has to stamp `jumpAt`.
 - **The cover's rules.** The browser drops frames while it lays an article out, so `resume()`
-  starts the link scan, waits for `steadyFrames()`, and only then hides the cover and brings the
-  ship in. The cover exists before `CSS` is injected, so it carries its own styles, and its own
+  starts the link scan, waits for `steadyFrames()`, hides the cover, and waits for its fade to
+  finish before bringing the ship in: the arrival field over a fading cover is two full-screen
+  effects at once, and it dropped frames. The cover exists before `CSS` is injected, so it carries its own styles, and its own
   Abort key until the console is up. It animates only `transform`/`opacity`, in at most two star
   layers, with no `mix-blend-mode` or `will-change`. It removes itself after `coverLimitMs` so a
   stalled page is still readable.
+- **Streaks are priced by painted pixels, not by count.** A `box-shadow` glow on 56 streaks inside
+  a zooming parent froze the jump 100 to 300ms even on an empty page. Bake glow into the gradient,
+  keep each streak small, and animate the streaks rather than their parent.
 - **Past the link click, leave the page alone.** `runtime.navigating` is set just before
   `link.click()` / `location.assign`. While it is set, `resume()` skips its cleanup (tidying
   restarted the hyperspace field in front of the player) and `abort()` must cancel the load itself
