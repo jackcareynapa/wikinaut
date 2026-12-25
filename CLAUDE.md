@@ -246,6 +246,30 @@ names, exactly as when it was one file. Consequences worth knowing:
   the layer only at the full length, on a timer guarded by `Transition._fieldToken`.
   `Traversal._jumpThrough`'s watchdog races `tearThrough` and is sized off the same constant:
   change one, change both.
+- **The camera's document-edge clamp is soft.** Near the top or bottom of an article the camera
+  target goes through `softClamp` with a `CONFIG.cameraKneePx` knee. A hard `clamp` held the page
+  still and then released it to full cruise speed within a frame or two, which players saw as the
+  ship and the scroll falling out of step at takeoff.
+- **The script runs at `document-start`, but `init()` still waits for the DOM.** The only thing
+  allowed to happen early is `coverArrival()`, which draws `JumpCover` (`fx/jump-cover.js`) over
+  the far side of a jump. It draws only for an active route whose `jumpAt` is under
+  `coverMaxAgeMs` old, and never under reduced motion; every other page load must draw nothing.
+  Any new write that advances the route and navigates has to stamp `jumpAt`.
+- **The cover's rules.** The browser drops frames while it lays an article out, so `resume()`
+  starts the link scan, waits for `steadyFrames()`, and only then hides the cover and brings the
+  ship in. The cover exists before `CSS` is injected, so it carries its own styles, and its own
+  Abort key until the console is up. It animates only `transform`/`opacity`, in at most two star
+  layers, with no `mix-blend-mode` or `will-change`. It removes itself after `coverLimitMs` so a
+  stalled page is still readable.
+- **Past the link click, leave the page alone.** `runtime.navigating` is set just before
+  `link.click()` / `location.assign`. While it is set, `resume()` skips its cleanup (tidying
+  restarted the hyperspace field in front of the player) and `abort()` must cancel the load itself
+  with `window.stop()`. A `pageshow` restored from the back/forward cache mid-flight is aborted the
+  same way.
+- **Abort stays clickable, and still, during a jump.** The panel rises above the hyperspace layer
+  and fades everything except the Abort key. Nothing may move that key while it is live: a click
+  whose press and release straddle a layout shift is never dispatched. That is why the star chart
+  opens without its unfold on a resumed page (`data-resuming`).
 - **The next article is prefetched during the hop.** As soon as the scan finds the link,
   `Prefetch.document(link.href)` (`engine/prefetch.js`) adds speculation-rules prefetch (or a
   `<link rel=prefetch>` fallback), so the jump's navigation skips the network. Prefetch only:

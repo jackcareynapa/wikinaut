@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wikinaut
 // @namespace    https://github.com/jackcareynapa/wikinaut
-// @version      1.1.0
+// @version      1.2.0
 // @description  Chart a course through Wikipedia. Wikinaut finds the shortest link-path to any article and flies you there through hyperspace.
 // @author       jackcareynapa
 // @match        https://en.wikipedia.org/wiki/*
