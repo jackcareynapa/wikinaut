@@ -833,17 +833,7 @@
       position: absolute;
       left: var(--wn-slit-x, 50%);
       top: var(--wn-slit-y, 50%);
-      width: 4px;
-      height: 4px;
-      transform: translate(-50%, -50%);
-      animation: wikinaut-warp-zoom calc(${CONFIG.jumpDurationMs}ms * var(--wn-tempo, 1)) cubic-bezier(.55,0,.85,.5) forwards;
     }
-    /* Arrivals replay the departure keyframes in reverse (animation-direction) — one
-       keyframe per effect instead of a hand-tuned "-in" twin for each. */
-    .wikinaut-warp[data-mode="arrive"] {
-      animation: wikinaut-warp-zoom calc(${CONFIG.jumpDurationMs}ms * var(--wn-tempo, 1)) cubic-bezier(.2,.7,.3,1) reverse forwards;
-    }
-    @keyframes wikinaut-warp-zoom { 0% { transform: translate(-50%,-50%) scale(0.6); } 100% { transform: translate(-50%,-50%) scale(1.5); } }
 
     /* 56 of these play at once, so the streak animates a COMPOSITABLE property. Growing 'width'
        (the old keyframe) is a layout property: 56 elements re-laid-out and repainted every
@@ -854,18 +844,22 @@
        writing 'transform' on the element directly would be clobbered by the animation.
        No will-change on these OR on the warp layers below: promoting them measurably HURT
        (a repeatable ~60ms stall at the jump — 56 new layers, and the tunnel/flash are
-       tens-of-vmax mix-blend-mode elements whose textures are expensive to allocate). */
+       tens-of-vmax mix-blend-mode elements whose textures are expensive to allocate).
+       PIXELS are the budget here. Each streak used to carry a box-shadow glow, at 150vmax, inside
+       a parent zooming to 1.5x (which rasterizes every streak at 1.5x in both axes): drawing the
+       field froze the screen 100-300ms even on an empty page. The glow is now a second gradient
+       baked into a 12px-tall box and the parent doesn't scale; frames hold at ~18ms. */
     .wikinaut-warp-streak {
       position: absolute;
       left: 0;
-      top: 0;
-      height: 2px;
-      width: 150vmax;
+      top: -6px;
+      height: 12px;
+      width: 90vmax;
       transform-origin: 0 50%;
       transform: rotate(var(--wn-streak-angle, 0deg)) scaleX(0.0002);
-      border-radius: 2px;
-      background: linear-gradient(90deg, #ffffff, var(--wn-accent-glow) 22%, var(--wn-accent) 44%, var(--wn-streak-a) 72%, transparent);
-      box-shadow: 0 0 12px var(--wn-streak-b), 0 0 4px #ffffff;
+      background:
+        linear-gradient(90deg, #ffffff, var(--wn-accent-glow) 22%, var(--wn-accent) 44%, var(--wn-streak-a) 72%, transparent) 0 50% / 100% 2px no-repeat,
+        linear-gradient(180deg, transparent, rgba(var(--wn-accent-rgb),0.38), transparent);
       animation: wikinaut-streak calc(${CONFIG.jumpDurationMs}ms * var(--wn-tempo, 1)) cubic-bezier(.5,0,.85,.5) forwards;
     }
     .wikinaut-warp[data-mode="arrive"] .wikinaut-warp-streak {
