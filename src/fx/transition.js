@@ -10,11 +10,13 @@
       // Make the link unmistakably visible (scroll it into the clear band + fade the panel
       // so it can never block it), then charge and jump to lightspeed.
       await Transition.ensureInView(link);
+      Traversal.checkpoint();   // an aborted jump must not draw its field after the sweep
 
       const anchor = Transition.anchorFromLink(link);
       Figure.faceToward(anchor.slitX);
       Figure.pose('tug');
       await sleep(prefersReducedMotion() ? 0 : beat(140));
+      Traversal.checkpoint();
 
       Object.assign(anchor, Transition.anchorFromLink(link));
       if (onJumpStart) onJumpStart();
@@ -29,6 +31,7 @@
         // Ship stretches to a point; must outlast the CSS warp-stretch, which is scaled by
         // the same --wn-tempo factor beat() applies here.
         await sleep(beat(320));
+        Traversal.checkpoint();
         Figure.hide();
         // …then hold for the REST of the field. Every departure keyframe above runs
         // calc(jumpDurationMs * --wn-tempo), and this used to return after beat(320+60) —

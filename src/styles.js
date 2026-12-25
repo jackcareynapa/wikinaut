@@ -989,11 +989,21 @@
       100% { transform: scaleX(1) scaleY(1); opacity: 1; }
     }
 
-    /* The console can never obstruct the ship or its target link while flying: it dims for
-       the whole flight, and during a jump it fades right out and goes click-through. */
-    #wikinaut-panel { transition: opacity 220ms ease; }
-    #wikinaut-panel[data-flying="true"] { opacity: 0.78; }
-    #wikinaut-panel[data-jumping="true"] { opacity: 0.08; pointer-events: none; }
+    /* The console stays solid in flight: the ship flies above it, and a translucent plate let
+       the article's text run through the readout. During a jump the plate itself dissolves and
+       goes click-through, but the Abort key stays lit and clickable. The fade is therefore on
+       the plate's paint and on each OTHER child, never an opacity on the panel, which would take
+       the key with it. */
+    #wikinaut-panel > * { transition: opacity 220ms ease; }
+    #wikinaut-panel[data-jumping="true"] {
+      pointer-events: none;
+      background: transparent;
+      border-color: transparent;
+      box-shadow: none;
+    }
+    #wikinaut-panel[data-jumping="true"]::after { opacity: 0; }
+    #wikinaut-panel[data-jumping="true"] > :not(#wikinaut-begin-button) { opacity: 0.08; }
+    #wikinaut-panel[data-jumping="true"] > #wikinaut-begin-button { pointer-events: auto; }
 
     /* ── Link-anchored FX (reticle lock + landing burst) ──────────────────
        Spawned at the target link's rect inside the (reparented, above-page)

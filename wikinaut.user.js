@@ -1175,11 +1175,21 @@
       100% { transform: scaleX(1) scaleY(1); opacity: 1; }
     }
 
-    /* The console can never obstruct the ship or its target link while flying: it dims for
-       the whole flight, and during a jump it fades right out and goes click-through. */
-    #wikinaut-panel { transition: opacity 220ms ease; }
-    #wikinaut-panel[data-flying="true"] { opacity: 0.78; }
-    #wikinaut-panel[data-jumping="true"] { opacity: 0.08; pointer-events: none; }
+    /* The console stays solid in flight: the ship flies above it, and a translucent plate let
+       the article's text run through the readout. During a jump the plate itself dissolves and
+       goes click-through, but the Abort key stays lit and clickable. The fade is therefore on
+       the plate's paint and on each OTHER child, never an opacity on the panel, which would take
+       the key with it. */
+    #wikinaut-panel > * { transition: opacity 220ms ease; }
+    #wikinaut-panel[data-jumping="true"] {
+      pointer-events: none;
+      background: transparent;
+      border-color: transparent;
+      box-shadow: none;
+    }
+    #wikinaut-panel[data-jumping="true"]::after { opacity: 0; }
+    #wikinaut-panel[data-jumping="true"] > :not(#wikinaut-begin-button) { opacity: 0.08; }
+    #wikinaut-panel[data-jumping="true"] > #wikinaut-begin-button { pointer-events: auto; }
 
     /* ── Link-anchored FX (reticle lock + landing burst) ──────────────────
        Spawned at the target link's rect inside the (reparented, above-page)
@@ -1337,6 +1347,10 @@
     // including tweens that START after the abort, which a captured generation can't catch —
     // unwinds before it can save, scroll, or navigate.
     abortRequested: false,
+    // True from just before the flight navigates (the link click, or the by-URL fallback) until
+    // this document goes away. The flight loop has already ended by then, so an abort has to stop
+    // the pending navigation and settle the console itself.
+    navigating: false,
     // Bumped every time a flight ends (resume()'s finally). Per-frame callbacks capture it and
     // bail when it moves, so a tween that outlives its flight — an error path tore the flight
     // down while a cruise was mid-air — stops scrolling the document and moving the ship.
@@ -2158,6 +2172,14 @@
       syncSettingsUI();
     });
 
+    // Back to a page the flight jumped away from, restored from the back/forward cache exactly as
+    // it was left: mid-jump, with the hyperspace field still drawn. Going back is a decision to
+    // stop, so end the flight here and hold the course.
+    window.addEventListener('pageshow', (event) => {
+      if (!event.persisted || !inFlight()) return;
+      runtime.navigating = true;
+      Traversal.abort();
+    });
   }
 
   function syncSettingsUI() {
@@ -2888,6 +2910,7 @@
     }
 
     runtime.abortRequested = false;
+    runtime.navigating = false;
     Storage.saveRoute(route, {active: true, currentIndex});
     dom.beginButton.disabled = true;
 
@@ -3878,6 +3901,7 @@
       // tearThrough's own scroll tween may still be live, and it must not keep scrolling the
       // document out from under the navigation.
       runtime.flightGeneration += 1;
+      runtime.navigating = true;
       link.click();
     },
 
@@ -4175,6 +4199,7 @@
 
       // An abort during the flourish has already re-saved the route as inactive; don't leave.
       Traversal.checkpoint();
+      runtime.navigating = true;
       location.assign(`/wiki/${Titles.toUrlTitle(nextTitle)}`);
     },
 
@@ -4247,6 +4272,13 @@
       setStatus(here !== -1
         ? 'Flight aborted. Course held; press Launch to resume from here.'
         : 'Flight aborted.');
+
+      // Past the link click there is no loop left to unwind: cancel the page load ourselves.
+      if (runtime.navigating) {
+        runtime.navigating = false;
+        window.stop();
+        Traversal.settleAbort();
+      }
     },
 
     // Throw out of the flight loop once the player has aborted. Placed after every await that
@@ -4624,11 +4656,13 @@
       // Make the link unmistakably visible (scroll it into the clear band + fade the panel
       // so it can never block it), then charge and jump to lightspeed.
       await Transition.ensureInView(link);
+      Traversal.checkpoint();   // an aborted jump must not draw its field after the sweep
 
       const anchor = Transition.anchorFromLink(link);
       Figure.faceToward(anchor.slitX);
       Figure.pose('tug');
       await sleep(prefersReducedMotion() ? 0 : beat(140));
+      Traversal.checkpoint();
 
       Object.assign(anchor, Transition.anchorFromLink(link));
       if (onJumpStart) onJumpStart();
@@ -4643,6 +4677,7 @@
         // Ship stretches to a point; must outlast the CSS warp-stretch, which is scaled by
         // the same --wn-tempo factor beat() applies here.
         await sleep(beat(320));
+        Traversal.checkpoint();
         Figure.hide();
         // …then hold for the REST of the field. Every departure keyframe above runs
         // calc(jumpDurationMs * --wn-tempo), and this used to return after beat(320+60) —

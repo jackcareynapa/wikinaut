@@ -235,6 +235,7 @@
       // tearThrough's own scroll tween may still be live, and it must not keep scrolling the
       // document out from under the navigation.
       runtime.flightGeneration += 1;
+      runtime.navigating = true;
       link.click();
     },
 
@@ -532,6 +533,7 @@
 
       // An abort during the flourish has already re-saved the route as inactive; don't leave.
       Traversal.checkpoint();
+      runtime.navigating = true;
       location.assign(`/wiki/${Titles.toUrlTitle(nextTitle)}`);
     },
 
@@ -604,6 +606,13 @@
       setStatus(here !== -1
         ? 'Flight aborted. Course held; press Launch to resume from here.'
         : 'Flight aborted.');
+
+      // Past the link click there is no loop left to unwind: cancel the page load ourselves.
+      if (runtime.navigating) {
+        runtime.navigating = false;
+        window.stop();
+        Traversal.settleAbort();
+      }
     },
 
     // Throw out of the flight loop once the player has aborted. Placed after every await that

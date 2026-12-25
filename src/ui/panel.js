@@ -244,6 +244,14 @@
       syncSettingsUI();
     });
 
+    // Back to a page the flight jumped away from, restored from the back/forward cache exactly as
+    // it was left: mid-jump, with the hyperspace field still drawn. Going back is a decision to
+    // stop, so end the flight here and hold the course.
+    window.addEventListener('pageshow', (event) => {
+      if (!event.persisted || !inFlight()) return;
+      runtime.navigating = true;
+      Traversal.abort();
+    });
   }
 
   function syncSettingsUI() {

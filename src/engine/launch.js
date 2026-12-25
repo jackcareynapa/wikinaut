@@ -19,6 +19,7 @@
     }
 
     runtime.abortRequested = false;
+    runtime.navigating = false;
     Storage.saveRoute(route, {active: true, currentIndex});
     dom.beginButton.disabled = true;
 

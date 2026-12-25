@@ -20,6 +20,10 @@
     // including tweens that START after the abort, which a captured generation can't catch —
     // unwinds before it can save, scroll, or navigate.
     abortRequested: false,
+    // True from just before the flight navigates (the link click, or the by-URL fallback) until
+    // this document goes away. The flight loop has already ended by then, so an abort has to stop
+    // the pending navigation and settle the console itself.
+    navigating: false,
     // Bumped every time a flight ends (resume()'s finally). Per-frame callbacks capture it and
     // bail when it moves, so a tween that outlives its flight — an error path tore the flight
     // down while a cruise was mid-air — stops scrolling the document and moving the ship.
