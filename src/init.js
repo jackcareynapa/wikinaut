@@ -65,6 +65,8 @@
   // Runs at document-start, long before the DOM is ready: if this page is the far side of a jump
   // made moments ago, cover it until the flight can pick up. Every other page load draws nothing.
   function coverArrival() {
+    // Injected late, the article is already on screen: a cover now would blink over it.
+    if (document.readyState !== 'loading') return;
     const state = Storage.load();
     const age = Date.now() - state?.jumpAt;
     if (!state?.active || !(age >= 0 && age < CONFIG.coverMaxAgeMs) || prefersReducedMotion()) return;
