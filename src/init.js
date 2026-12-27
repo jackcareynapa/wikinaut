@@ -6,6 +6,7 @@
     createRoot();
     JumpCover.dropAbort();
     reserveScrollRoom();
+    StarMap.observe();
     Phase.set(PHASES.IDLE);
     bindEvents();
     Trail.init();
@@ -37,9 +38,10 @@
       // A saved course counts as a locked destination so Chart stays usable on reload.
       runtime.selectedPage = dom.input.value || null;
       if (state.active) dom.panel.dataset.resuming = 'true';  // chart opens without its unfold
-      renderRoute(
-        state.route, state.currentIndex || 0, (state.currentIndex || 0) + 1, alternateRoutes(),
-        runtime.routeIndex);
+      renderRoute(state.route, {
+        currentIndex: state.currentIndex || 0,
+        animate: state.active && state.entry ? 'leg' : 'none',
+      });
       updateRouteCycle();
       if (state.active) {
         setStatus('Resuming course — picking up where the ship left off…');

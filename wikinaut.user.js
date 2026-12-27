@@ -92,7 +92,8 @@
     autocompleteDebounceMs: 180,
     maxRoutes: 6,           // the backend sends at most 6 varied routes, but an older self-hosted
                             // one sends every path, so cap what the star map draws here too
-    routeSketchMs: 900,
+    routeSketchMs: 750,         // plotting a new course onto the star chart, left to right
+    legInkMs: 650,              // inking the leg just flown, after the ship arrives
     trailFadeMs: 1100,
     panelReservePx: 120,
     // The cover drawn over a page change (JumpCover). Only a jump this recent may draw one, so a
@@ -559,14 +560,7 @@
     }
 
     /* Alternate equally-short routes: dim, thin underlay fan beneath the selected path. */
-    .wikinaut-route-alt path {
-      fill: none;
-      stroke-width: 1;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-      stroke-dasharray: 3 3;
-      opacity: 0.75;
-    }
+    .wikinaut-route-alt { fill: none; stroke-width: 1; stroke-linecap: round; stroke-dasharray: 3 4; }
 
     /* Star-chart screen — grows in place when a course is charted (data-expanded). */
     #wikinaut-starmap {
@@ -585,82 +579,56 @@
     }
     #wikinaut-starchart { display: block; width: 100%; height: 176px; }
 
-    /* Graticule: hairline chart-blue rings and meridians, like an atlas plate's grid. */
-    .wikinaut-chart-grid line { stroke: rgba(var(--wn-blue-rgb),0.22); stroke-width: 0.4; }
-    .wikinaut-chart-ring { fill: none; stroke: rgba(var(--wn-blue-rgb),0.26); stroke-width: 0.5; }
-    .wikinaut-chart-tick { stroke: rgba(var(--wn-blue-rgb),0.35); stroke-width: 0.6; }
+    /* Graticule: hairline chart-blue meridians and parallels, like an atlas plate's grid. */
+    .wikinaut-chart-grid path { fill: none; stroke: rgba(var(--wn-blue-rgb),0.2); stroke-width: 0.7; }
     .wikinaut-chart-star { fill: var(--wn-parchment); }
 
-    /* The voyage line: a dotted survey track with the plotted course inked in gold on top. */
-    #wikinaut-route-track {
+    /* The course: pencilled in dots, dashed while it is being flown, solid ink once flown. */
+    .wikinaut-leg, .wikinaut-leg-pencil {
       fill: none;
-      stroke: rgba(var(--wn-accent-rgb),0.30);
-      stroke-width: 1.2;
+      stroke: rgba(var(--wn-parchment-rgb),0.5);
+      stroke-width: 1.8;
       stroke-linecap: round;
-      stroke-dasharray: 0.5 5;
+      stroke-dasharray: 0.1 7;
     }
-    #wikinaut-route-path {
-      fill: none;
-      stroke: var(--wn-accent);
-      stroke-width: 1.4;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-      filter: drop-shadow(0 0 3px rgba(var(--wn-accent-rgb),0.45));
+    .wikinaut-leg.flown { stroke: var(--wn-accent); stroke-width: 2.6; stroke-dasharray: none; }
+    .wikinaut-leg.held { visibility: hidden; }
+    .wikinaut-chart-ship { display: none; fill: var(--wn-accent-hot); }
+    #wikinaut-panel:is([data-phase="countdown"], [data-phase="launching"], [data-phase="flying"]) .wikinaut-leg.current {
+      stroke: var(--wn-accent-glow);
+      stroke-dasharray: 7 6;
     }
+    #wikinaut-panel:is([data-phase="countdown"], [data-phase="launching"], [data-phase="flying"]) .wikinaut-chart-ship { display: block; }
 
-    .wikinaut-wp {
-      opacity: 0;
-      transform: scale(0.3);
-      transform-box: fill-box;
-      transform-origin: center;
-      animation: wikinaut-wp-pop 380ms cubic-bezier(.2,.8,.2,1) forwards;
-      animation-delay: var(--d, 0ms);
-    }
-    .wikinaut-wp-node { fill: var(--wn-space-ink); stroke: rgba(var(--wn-parchment-rgb),0.55); stroke-width: 1; }
-    .wikinaut-wp-core { fill: rgba(var(--wn-parchment-rgb),0.85); }
-    /* Star names in the atlas serif, italicized — the chart's signature lettering. */
+    .wikinaut-wp-node { fill: var(--wn-space-ink); stroke: rgba(var(--wn-parchment-rgb),0.65); stroke-width: 1.3; }
+    .wikinaut-wp.flown .wikinaut-wp-node { fill: var(--wn-accent); stroke: var(--wn-accent); }
+    .wikinaut-wp.current .wikinaut-wp-node { stroke: var(--wn-accent-glow); stroke-width: 2.2; }
+    /* A page several routes pass through is ONE star; a brighter rim marks where they converge. */
+    .wikinaut-wp.shared:not(.flown) .wikinaut-wp-node { stroke: rgba(var(--wn-parchment-rgb),0.9); }
+    /* Waypoints only the OTHER routes visit: quiet unlabelled markers. */
+    .wikinaut-wp.off-route .wikinaut-wp-node { stroke: rgba(var(--wn-blue-rgb),0.8); }
+    /* The destination is the brightest star on the plate. */
+    .wikinaut-wp.dest .wikinaut-wp-node { fill: var(--wn-accent-hot); stroke: none; }
+    .wikinaut-wp-leader { stroke: rgba(var(--wn-parchment-rgb),0.35); stroke-width: 0.7; }
+    /* Star names in the atlas serif, italicized: the chart's signature lettering. The plate-colored
+       outline keeps a name readable where a route line passes behind it. */
     .wikinaut-wp-label {
-      fill: rgba(var(--wn-parchment-rgb),0.78);
+      fill: rgba(var(--wn-parchment-rgb),0.86);
+      stroke: var(--wn-space-ink);
+      stroke-width: 5px;
+      stroke-linejoin: round;
+      paint-order: stroke;
       font-family: ${TYPE.chart};
       font-style: italic;
-      font-size: 8.5px;
-      letter-spacing: 0.2px;
     }
-    /* A page several routes pass through is ONE star — the layout is keyed on node identity,
-       so the paths converge on it. A wider halo makes that convergence read at a glance. */
-    .wikinaut-wp.shared .wikinaut-wp-node {
-      stroke: rgba(var(--wn-parchment-rgb),0.9);
-      stroke-width: 1.4;
-      filter: drop-shadow(0 0 4px rgba(var(--wn-blue-glow-rgb),0.5));
-    }
-    /* Waypoints only the OTHER routes visit: quiet unlabelled markers. */
-    .wikinaut-wp.off-route .wikinaut-wp-node {
-      stroke: rgba(var(--wn-blue-rgb),0.65);
-      stroke-width: 0.9;
-    }
-    .wikinaut-wp.current .wikinaut-wp-node { stroke: var(--wn-accent); }
-    #wikinaut-panel:is([data-phase="plotting"], [data-phase="course-ready"],
-        [data-phase="countdown"], [data-phase="launching"], [data-phase="flying"],
-        [data-phase="arrived"]) .wikinaut-wp.current .wikinaut-wp-node {
-      animation: wikinaut-wp-pulse 1.8s ease-in-out infinite;
-    }
-    .wikinaut-wp.current .wikinaut-wp-core { fill: var(--wn-accent); }
-    @keyframes wikinaut-wp-pulse {
-      0%,100% { filter: drop-shadow(0 0 3px rgba(var(--wn-accent-rgb),0.4)); }
-      50%     { filter: drop-shadow(0 0 8px rgba(var(--wn-accent-rgb),0.9)); }
-    }
-    .wikinaut-wp.current .wikinaut-wp-label { fill: var(--wn-accent-glow); }
-    .wikinaut-wp.next .wikinaut-wp-node { stroke: var(--wn-blue-glow); }
-    .wikinaut-wp.next .wikinaut-wp-core { fill: var(--wn-blue-glow); }
-    .wikinaut-wp.next .wikinaut-wp-label { fill: var(--wn-blue-glow); }
-    /* The destination is the brightest star on the plate. */
-    .wikinaut-wp.dest .wikinaut-wp-node { stroke: var(--wn-accent); stroke-width: 1.4; }
-    .wikinaut-wp.dest .wikinaut-wp-core { fill: var(--wn-accent-hot); }
+    .wikinaut-wp:is(.current, .dest) .wikinaut-wp-label { fill: var(--wn-accent-hot); }
 
-    @keyframes wikinaut-wp-pop {
-      from { opacity: 0; transform: scale(0.3); }
-      to   { opacity: 1; transform: scale(1); }
+    /* A newly charted course is plotted on from left to right; every later redraw is still. */
+    #wikinaut-starchart[data-plotting="true"] :is(.wikinaut-leg, .wikinaut-wp, .wikinaut-route-alt) {
+      animation: wikinaut-plot-on 260ms ease both;
+      animation-delay: var(--d, 0ms);
     }
+    @keyframes wikinaut-plot-on { from { opacity: 0; } }
 
     /* Atlas imprint line — the plate's publication cartouche. */
     #wikinaut-freshness {
@@ -1323,7 +1291,7 @@
        visuals when reduce is set; here we silence every surviving decorative CSS
        keyframe (engine pulse/orbit/flame flicker, launch gantry/smoke/shake/ignition/
        shockwave, hyperspace zoom/streaks/flash/tunnel/ring/stretch, reticle, bursts,
-       plotting blink, launch-ready pulse, waypoint pop/pulse, toast slide) so nothing
+       plotting blink, launch-ready pulse, toast slide) so nothing
        loops or jitters. */
     @media (prefers-reduced-motion: reduce) {
       #wikinaut-ship-shell .wikinaut-ship-body,
@@ -1337,13 +1305,9 @@
       .wikinaut-reveal-pulse,
       .wikinaut-toast,
       #wikinaut-panel[data-phase="plotting"] #wikinaut-status,
-      #wikinaut-panel[data-phase="course-ready"] #wikinaut-begin-button,
-      .wikinaut-wp,
-      .wikinaut-wp-node {
+      #wikinaut-panel[data-phase="course-ready"] #wikinaut-begin-button {
         animation: none !important;
       }
-      /* wp-pop starts waypoints at opacity 0 — without the animation they must land visible. */
-      .wikinaut-wp { opacity: 1; transform: none; }
       #wikinaut-route-card { background-position: 0 0; }
     }
   `;
@@ -2474,7 +2438,7 @@
     }
 
     if (Titles.same(sourceTitle, targetTitle)) {
-      renderRoute([sourceTitle], 0);
+      renderRoute([sourceTitle], {currentIndex: 0});
       setStatus('You are already at your destination. Holding orbit.');
       Phase.set(PHASES.ARRIVED);
       dom.beginButton.disabled = true;
@@ -2497,7 +2461,7 @@
       runtime.routeIndex = 0;
       runtime.route = route;
       Storage.saveRoute(route, {routes, routeIndex: 0});
-      renderRoute(route, 0, 1, alternateRoutes(), runtime.routeIndex);
+      renderRoute(route, {currentIndex: 0, animate: 'course'});
       updateRouteCycle();
       setStatus(courseStatus('Course locked', route, routes, total));
       dom.beginButton.disabled = route.length < 2;
@@ -2594,123 +2558,135 @@
     runtime.routeIndex = (runtime.routeIndex + delta + n) % n;
     runtime.route = runtime.routes[runtime.routeIndex];
     Storage.saveRoute(runtime.route, {routes: runtime.routes, routeIndex: runtime.routeIndex});
-    renderRoute(runtime.route, 0, 1, alternateRoutes(), runtime.routeIndex);
+    renderRoute(runtime.route, {currentIndex: 0});
     updateRouteCycle();
   }
 
-  // Thin delegate kept so every call site keeps its historical name; the chart itself
-  // lives in the StarMap module below.
-  function renderRoute(route, currentIndex = -1, nextIndex = currentIndex + 1, alternates = [], lane = 0) {
-    StarMap.render(route, currentIndex, nextIndex, alternates, lane);
+  // Draws a route with the charted alternates under it. `animate` is 'course' only when a course
+  // has just been charted, 'leg' on the page a jump lands on, and 'none' for every redraw.
+  function renderRoute(route, {currentIndex = -1, animate = 'none'} = {}) {
+    StarMap.render(route,
+      {currentIndex, animate, alternates: alternateRoutes(), lane: runtime.routeIndex});
   }
 
   // ─── StarMap — the celestial atlas plate ─────────────────────────────────────
-  // Renders the plotted course as an atlas chart: a hairline graticule with meridian ticks, a
-  // scatter of fixed stars, the voyage line inked in gold (drawn on with stroke-dashoffset so
-  // charting reads as plotting, not a static reveal), and serif star-name labels. `alternates`
-  // are the other equally-short routes, drawn UNDER the selected path as dimmer polylines.
+  // Renders the plotted course as an atlas chart across the whole plate. The course is a dotted
+  // pencil line; the leg being flown is dashed; each leg is inked solid once it has been flown.
+  // The other equally short routes are drawn underneath as dim lines.
   //
   // The layout is keyed on NODE IDENTITY, not on route index: every route that passes through
   // an article meets it at the SAME star, so the paths visibly converge and fan apart — a
-  // route DAG. (The old laneY(hopIndex, routeLength, laneIndex) never looked at the title, so
-  // a shared page was drawn twice, in two places, with two tooltips.)
+  // route DAG.
+  //
+  // One SVG unit is one CSS pixel: the plate is laid out at its measured width, so type stays the
+  // size it is set at, and is redrawn (without animation) when that width changes. The height is
+  // fixed, because the console grows upward from the bottom of the window and a chart that
+  // changed height between pages would move the live Abort key.
   const StarMap = {
-    W: 320,
     H: 176,
-    PAD_X: 28,
-    PAD_V: 34,
+    PAD_V: 46,            // room for a two-line name above the highest star and below the lowest
+    NARROW: 500,          // plate widths below this get tighter margins and smaller type
+    CROWDED_STEP: 150,    // stops closer than this alternate their names above and below
+    LINE_HEIGHT: 1.16,
 
-    render(route, currentIndex = -1, nextIndex = currentIndex + 1, alternates = [], lane = 0) {
+    _args: null,
+    _drawnWidth: 0,
+
+    // animate: 'course' plots the whole course on; 'leg' holds back the leg just flown until
+    // inkLastLeg() draws it; 'none' is a still picture.
+    render(route, {currentIndex = -1, alternates = [], lane = 0, animate = 'none'} = {}) {
       const host = dom.routeStrip;
       host.replaceChildren();
+      StarMap._args = null;
       if (!route || !route.length) {
         if (dom.panel) dom.panel.dataset.expanded = 'false';
         return;
       }
       if (dom.panel) dom.panel.dataset.expanded = 'true';
+      StarMap._args = {route, currentIndex, alternates, lane};
 
-      const {W, H} = StarMap;
+      const W = host.clientWidth;
+      StarMap._drawnWidth = W;
+      if (!W) return;   // the console is minimized: observe() draws it when it opens
+
+      const {H} = StarMap;
       const routes = StarMap.orderedRoutes(route, alternates, lane);
-      let pos = StarMap.layout(routes);
+      const {pos, seed, zigzag} = StarMap.layout(routes, W);
       const usage = StarMap.nodeUsage(routes);
       const n = route.length;
+      const pts = route.map((title, i) => pos.get(StarMap.nodeKey(i, title)));
+      const held = animate === 'leg' && !prefersReducedMotion() ? currentIndex - 1 : -1;
+      const plotting = animate === 'course' && !prefersReducedMotion();
+      const delay = (x) => `--d:${Math.round((x / W) * CONFIG.routeSketchMs)}ms`;
 
-      // Every selected-route node must have resolved to a coordinate. It always does today
-      // (orderedRoutes puts the selected route in the set), but spreading an undefined here
-      // yields {} and the .toFixed() below would throw on a bare object — so fall back to a
-      // solo layout rather than taking the panel down with it. Alternates already guard.
-      let pts = route.map((title, i) => ({i, title, ...pos.get(StarMap.nodeKey(i, title))}));
-      if (pts.some((p) => typeof p.x !== 'number')) {
-        console.warn('[Wikinaut] wn/chart-layout-gap', {route});
-        pos = StarMap.layout([route]);
-        pts = route.map((title, i) => ({i, title, ...pos.get(StarMap.nodeKey(i, title))}));
+      let legs = '';
+      for (let i = 0; i < n - 1; i += 1) {
+        const d = StarMap.legPath(pts[i], pts[i + 1]);
+        const state = i < currentIndex ? 'flown' : i === currentIndex ? 'current' : 'upcoming';
+        // Until it is inked, the leg just flown still shows as the pencil line it was.
+        if (i === held) legs += `<path class="wikinaut-leg-pencil" d="${d}"></path>`;
+        legs += `<path class="wikinaut-leg ${state}${i === held ? ' held' : ''}" ` +
+          `style="${delay(pts[i].x)}" d="${d}"></path>`;
       }
-      const seed = StarMap._seed;
-      const d = StarMap.pathData(pts);
 
       // One <g> per DISTINCT node, never one per route-and-node: a page on three routes is a
-      // single star. Nodes on the selected route carry the labels and the current/next/dest
-      // states; the rest are quiet markers with a tooltip.
-      const onRoute = new Map(pts.map((p) => [StarMap.nodeKey(p.i, p.title), p]));
-      const nodes = [...pos.values()]
-        .sort((a, b) => a.i - b.i)
-        .map((p) => {
-          const key = StarMap.nodeKey(p.i, p.title);
-          const selected = onRoute.get(key);
-          const cls = ['wikinaut-wp'];
-          if (usage.get(key) > 1) cls.push('shared');
-          if (!selected) cls.push('off-route');
-          if (selected) {
-            if (p.i === currentIndex) cls.push('current');
-            if (p.i === nextIndex) cls.push('next');
-            if (p.i === n - 1) cls.push('dest');
-          }
-          const delay =
-            Math.round((n <= 1 ? 0 : p.i / (n - 1)) * CONFIG.routeSketchMs) + 120;
-          const cx = p.x.toFixed(1);
-          const cy = p.y.toFixed(1);
-          let markup = `<g class="${cls.join(' ')}" style="--d:${delay}ms">`;
-          if (selected) {
-            const label = p.title.length > 16 ? `${p.title.slice(0, 15)}…` : p.title;
-            const ly = StarMap.labelY(pts, selected.i, seed);
-            markup +=
-              `<circle class="wikinaut-wp-node" cx="${cx}" cy="${cy}" r="4.4"></circle>` +
-              `<circle class="wikinaut-wp-core" cx="${cx}" cy="${cy}" r="1.8"></circle>` +
-              `<text class="wikinaut-wp-label" x="${cx}" y="${ly.toFixed(1)}" text-anchor="middle">${escapeXml(label)}</text>`;
-          } else {
-            markup += `<circle class="wikinaut-wp-node" cx="${cx}" cy="${cy}" r="2.4"></circle>`;
-          }
-          return `${markup}<title>${escapeXml(p.title)}</title></g>`;
-        })
-        .join('');
+      // single star. Only the selected route's stars carry names.
+      const names = StarMap.placeNames(route, pts, W, zigzag, [...pos.values()]);
+      const onRoute = new Set(route.map((title, i) => StarMap.nodeKey(i, title)));
+      let stars = '';
+      for (const [key, p] of pos) {
+        const at = `cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}"`;
+        const title = `<title>${escapeXml(p.title)}</title>`;
+        const cls = ['wikinaut-wp'];
+        if (usage.get(key) > 1) cls.push('shared');
+        if (!onRoute.has(key)) {
+          stars += `<g class="${cls.join(' ')} off-route" style="${delay(p.x)}">` +
+            `<circle class="wikinaut-wp-node" ${at} r="3"></circle>${title}</g>`;
+          continue;
+        }
+        const dest = p.i === n - 1;
+        if (p.i <= currentIndex) cls.push('flown');
+        if (p.i === currentIndex && !dest) cls.push('current');
+        if (dest) cls.push('dest');
+        const star = dest
+          ? `<path class="wikinaut-wp-node" d="${StarMap.flarePath(p)}"></path>`
+          : `<circle class="wikinaut-wp-node" ${at} r="${p.i === currentIndex ? 5.5 : 4.2}"></circle>`;
+        stars += `<g class="${cls.join(' ')}" style="${delay(p.x)}">${star}${names[p.i]}${title}</g>`;
+      }
 
       // The chart is a picture of the route, so its accessible name IS the route.
-      const hops = n - 1;
-      const summary = hops < 1
+      const summary = n < 2
         ? `Course: ${route[0]}`
-        : `Course, ${hops} ${hops === 1 ? 'jump' : 'jumps'}: ${route.join(' → ')}`;
+        : `Course, ${n - 1} ${n === 2 ? 'jump' : 'jumps'}: ${route.join(' → ')}`;
 
       host.innerHTML =
-        `<svg id="wikinaut-starchart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${escapeXml(summary)}">` +
-        `${StarMap.graticule()}${StarMap.stars(seed)}${StarMap.alternatesMarkup(alternates, pos)}` +
-        `<path id="wikinaut-route-track" d="${d}"></path>` +
-        `<path id="wikinaut-route-path" d="${d}"></path>${nodes}</svg>`;
+        `<svg id="wikinaut-starchart" viewBox="0 0 ${W} ${H}" role="img" ` +
+        `data-plotting="${plotting}" aria-label="${escapeXml(summary)}">` +
+        `${StarMap.graticule(W)}${StarMap.stars(seed, W)}${StarMap.alternatesMarkup(alternates, pos)}` +
+        `${legs}${StarMap.shipMark(pts, currentIndex)}${stars}</svg>`;
+    },
 
-      // "Plot" the voyage line by drawing it on with stroke-dashoffset.
-      const pathEl = host.querySelector('#wikinaut-route-path');
-      if (pathEl && typeof pathEl.getTotalLength === 'function' && n > 1 && !prefersReducedMotion()) {
-        try {
-          const len = pathEl.getTotalLength();
-          pathEl.style.strokeDasharray = String(len);
-          pathEl.style.strokeDashoffset = String(len);
-          pathEl.animate(
-            [{strokeDashoffset: len}, {strokeDashoffset: 0}],
-            {duration: CONFIG.routeSketchMs, easing: 'ease-in-out', fill: 'forwards'},
-          );
-        } catch {
-          /* getTotalLength can throw on detached/zero-size paths; the static line is fine. */
-        }
-      }
+    // Draw the leg the last jump covered. The caller times this for after the ship has arrived, so
+    // it never competes with the page load. Harmless when there is nothing held back.
+    inkLastLeg() {
+      const leg = dom.routeStrip?.querySelector('.wikinaut-leg.held');
+      if (!leg) return;
+      leg.classList.remove('held');
+      if (prefersReducedMotion()) return;
+      const length = leg.getTotalLength();
+      leg.style.strokeDasharray = String(length);
+      leg.animate([{strokeDashoffset: length}, {strokeDashoffset: 0}],
+        {duration: beat(CONFIG.legInkMs), easing: 'ease-in-out'});
+    },
+
+    // Redraw when the plate's width changes: a window resize, or the console opening.
+    observe() {
+      if (typeof ResizeObserver !== 'function') return;
+      new ResizeObserver(() => {
+        if (!StarMap._args || dom.routeStrip.clientWidth === StarMap._drawnWidth) return;
+        const {route, ...options} = StarMap._args;
+        StarMap.render(route, options);
+      }).observe(dom.routeStrip);
     },
 
     // The full route set in LANE order (each route's index in runtime.routes), so the layout is
@@ -2740,37 +2716,24 @@
       return usage;
     },
 
-    // The chart's geometry, computed once for the whole route set and keyed on node identity.
+    // The chart's geometry, computed for the whole route set and keyed on node identity.
     //
     // All equally-short routes have the same length, so the hop index IS the column. Within a
     // column, collect the DISTINCT titles across every route (in lane order — deterministic and
     // selection-independent) and give each one its own slot around the column's baseline.
     //
-    // Every offset below is SEEDED off the route set rather than being a pure function of the
-    // column index, which is what stops the plate from looking machined: the old layout used one
-    // fixed sine, `sin(i * 0.9 + 0.6)`, so any two routes of the same length drew the identical
-    // chart. The seed comes from the memo key, which is built from orderedRoutes and is therefore
-    // selection-independent and stable across reloads — paging ◀/▶ or advancing a hop re-inks the
-    // same stars, it never re-scatters them.
-    layout(routes) {
-      const key = routes.map((r) => r.join('\u0001')).join('\u0002');
-      if (StarMap._layoutKey === key && StarMap._layout) return StarMap._layout;
-
-      const {W, H, PAD_X, PAD_V} = StarMap;
-      const seed = hashString(key);
+    // Offsets are SEEDED off the route set, so two courses don't draw the same machined wave, and
+    // paging, advancing a hop or reloading never re-scatters the stars.
+    layout(routes, W) {
+      const {H, PAD_V} = StarMap;
+      const seed = hashString(routes.map((r) => r.join('\u0001')).join('\u0002'));
       const cols = Math.max(...routes.map((r) => r.length));
-      const innerW = W - PAD_X * 2;
+      const padX = W < StarMap.NARROW ? 22 : 40;
+      const step = cols <= 1 ? 0 : (W - padX * 2) / (cols - 1);
       const amp = (H - PAD_V * 2) / 2;
-      const midY = H / 2;
-      const step = cols <= 1 ? 0 : innerW / (cols - 1);
-
-      // This chart's own wander curve: two harmonics, seeded phase/frequency/mix. One sine
-      // reads as a machined wave; two out-of-phase ones read as a hand-plotted course.
       const phase = seededUnit(seed, 'phase') * Math.PI * 2;
-      const phase2 = seededUnit(seed, 'phase2') * Math.PI * 2;
-      const freq = 0.55 + seededUnit(seed, 'freq') * 0.75;
-      const freq2 = freq * (1.7 + seededUnit(seed, 'freq2') * 1.1);
-      const blend = 0.22 + seededUnit(seed, 'blend') * 0.2;
+      const freq = 1.2 + seededUnit(seed, 'freq') * 1.2;
+      const zigzag = cols > 2 && step < StarMap.CROWDED_STEP;
 
       const columns = Array.from({length: cols}, () => []);
       for (const route of routes) {
@@ -2778,151 +2741,185 @@
           if (!columns[i].includes(title)) columns[i].push(title);
         });
       }
-      const busiest = Math.max(1, ...columns.map((c) => c.length));
 
-      const map = new Map();
+      const pos = new Map();
       columns.forEach((titles, i) => {
-        // Endpoints stay pinned to the margins — source and destination are the two fixed
-        // points of the plate. Interior columns breathe by up to 22% of the gap, which is
-        // under half of it, so columns can never cross or reorder.
+        // Source and destination stay pinned to the margins; interior columns breathe a little.
         const endpoint = i === 0 || i === cols - 1;
-        const nudge = endpoint ? 0 : seededSigned(seed, `x${i}`) * step * 0.22;
-        const colX = cols === 1 ? W / 2 : PAD_X + step * i + nudge;
+        const x = cols === 1
+          ? W / 2
+          : padX + step * i + (endpoint ? 0 : seededSigned(seed, `x${i}`) * step * 0.05);
         const spread = titles.length - 1;
         const spacing = spread ? Math.min(26, (H - PAD_V * 2) / spread) : 0;
-        // Busier columns damp toward the centreline so the fan still fits the margins.
-        const damp = 1 - spread / (busiest + 1);
-        const baseline = midY + amp * damp *
-          ((1 - blend) * Math.sin(i * freq + phase) + blend * Math.sin(i * freq2 + phase2));
-
-        // Per-node jitter is keyed on (column, TITLE) and never on route or lane order, so a
-        // page shared by several routes still resolves to exactly one coordinate — the
-        // converge-and-fan reading of the DAG depends on it.
-        const entries = titles.map((title, k) => ({
-          i,
-          title,
-          x: colX + (endpoint ? 0 : seededSigned(seed, `nx${i}`, title) * 5),
-          y: baseline + (k - spread / 2) * spacing +
-            seededSigned(seed, `y${i}`, title) * (spacing || 9) * 0.28,
-        }));
-
-        StarMap.relaxColumn(entries);
-        for (const entry of entries) map.set(StarMap.nodeKey(i, entry.title), entry);
+        // Crowded single courses alternate high and low, which gives each name the width of two
+        // steps. Otherwise the course wanders, less so in busy columns so the fan stays on the plate.
+        const lift = zigzag && !spread
+          ? (i % 2 ? 1 : -1) * (0.45 + 0.5 * seededUnit(seed, 'lift', i))
+          : (1 - spread / 6) * Math.sin(i * freq + phase);
+        const top = clamp(
+          H / 2 + amp * lift - (spread * spacing) / 2, PAD_V, H - PAD_V - spread * spacing);
+        titles.forEach((title, k) => {
+          pos.set(StarMap.nodeKey(i, title), {
+            i,
+            title,
+            x: x + (endpoint ? 0 : seededSigned(seed, `n${i}`, title) * 4),
+            y: top + k * spacing,
+          });
+        });
       });
-
-      StarMap._layoutKey = key;
-      StarMap._layout = map;
-      StarMap._seed = seed;
-      return map;
+      return {pos, seed, zigzag};
     },
 
-    // Jitter can bring two stars in a column close enough to read as one blob, so pull the
-    // column back apart: sort by y, enforce a minimum gap, then slide the whole column back
-    // inside the vertical margins. Mutates `entries` in place.
-    MIN_NODE_GAP: 11,
+    // The selected route's names as <text> markup, one per stop. A name sits on the side of its star
+    // the course line ISN'T. In a column shared with other routes' stars it goes past the nearer
+    // end of the column instead, so it never covers one. Crowded courses alternate sides, and with
+    // a fan of routes their names go on fixed rails above and below the plate: with stars at any
+    // height, that is the only placement that can't collide. A name set apart from its star is tied
+    // to it by a hairline.
+    placeNames(route, pts, W, zigzag, nodes) {
+      const {H, LINE_HEIGHT} = StarMap;
+      const n = route.length;
+      const fan = nodes.length > n;
+      const narrow = W < StarMap.NARROW;
+      const step = n > 1 ? (pts[n - 1].x - pts[0].x) / (n - 1) : W;
+      return route.map((title, i) => {
+        const p = pts[i];
+        const first = i === 0;
+        const last = i === n - 1 && n > 1;
+        const size = narrow ? 12 : last ? 16 : 14.5;
+        let width = zigzag ? step * 2 - 16 : step * 0.86 - 10;
+        if (first || last) width = zigzag ? step * (n === 3 ? 0.95 : 1.25) : step * (n === 2 ? 0.48 : 0.56);
+        else if (zigzag && (i === 2 || i === n - 3)) width = step * 1.2;
+        const lines = StarMap.wrapName(title, Math.min(width, 240), size);
+        const lineHeight = size * LINE_HEIGHT;
+        const block = lines.length * lineHeight;
 
-    relaxColumn(entries) {
-      const {H, PAD_V, MIN_NODE_GAP} = StarMap;
-      const top = PAD_V;
-      const bottom = H - PAD_V;
-      entries.sort((a, b) => a.y - b.y);
-      for (let k = 1; k < entries.length; k += 1) {
-        const gap = entries[k].y - entries[k - 1].y;
-        if (gap < MIN_NODE_GAP) entries[k].y = entries[k - 1].y + MIN_NODE_GAP;
+        const column = nodes.filter((node) => node.i === i).map((node) => node.y);
+        const top = Math.min(...column);
+        const bottom = Math.max(...column);
+        const neighbourY = ((pts[i - 1] || p).y + (pts[i + 1] || p).y) / 2;
+        let above;
+        if (zigzag) above = i % 2 === 0;
+        else if (column.length > 1) above = p.y - top <= bottom - p.y;
+        else above = neighbourY >= p.y;
+        const rail = zigzag && fan;
+        if (!zigzag && column.length === 1) {
+          if (above && p.y - 13 - block < 0) above = false;
+          else if (!above && p.y + 13 + block > H) above = true;
+        }
+
+        let blockTop;
+        if (rail) blockTop = above ? 1 : H - 1 - block;
+        else blockTop = clamp(above ? top - 13 - block : bottom + 12, 0, H - block);
+        // Baseline of the first line.
+        const y0 = blockTop + size * 0.86;
+        const anchor = n === 1 ? 'middle' : first ? 'start' : last ? 'end' : 'middle';
+        const x = anchor === 'start' ? p.x - 8 : anchor === 'end' ? p.x + 8 : p.x;
+        const spans = lines.map((line, k) =>
+          `<tspan x="${x.toFixed(1)}" y="${(y0 + k * lineHeight).toFixed(1)}">${escapeXml(line)}</tspan>`)
+          .join('');
+        const from = above ? blockTop + block + 3 : blockTop - 3;
+        const leader = Math.abs(from - p.y) > 16
+          ? `<line class="wikinaut-wp-leader" x1="${p.x.toFixed(1)}" x2="${p.x.toFixed(1)}" ` +
+            `y1="${from.toFixed(1)}" y2="${(p.y + (above ? -8 : 8)).toFixed(1)}"></line>`
+          : '';
+        return `${leader}<text class="wikinaut-wp-label" font-size="${size}" text-anchor="${anchor}">${spans}</text>`;
+      });
+    },
+
+    // Break a title over at most two lines of `width` px, ending in an ellipsis if it still
+    // doesn't fit. Every star also carries its full title as a tooltip.
+    _measure: null,
+    wrapName(title, width, size) {
+      StarMap._measure ??= document.createElement('canvas').getContext('2d');
+      const ctx = StarMap._measure;
+      ctx.font = `italic ${size}px ${TYPE.chart}`;
+      const fits = (text) => ctx.measureText(text).width <= width;
+      const cut = (text) => {
+        if (fits(text)) return text;
+        const chars = Array.from(text);
+        while (chars.length > 1 && !fits(`${chars.join('')}…`)) chars.pop();
+        return `${chars.join('').trimEnd()}…`;
+      };
+      if (fits(title)) return [title];
+      const words = title.split(' ');
+      let line = '';
+      while (words.length && fits(`${line} ${words[0]}`.trim())) line = `${line} ${words.shift()}`.trim();
+      return line ? [line, cut(words.join(' '))] : [cut(title)];
+    },
+
+    // A leg stops short of the stars at both ends, so the line never runs through one.
+    legPath(a, b) {
+      const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+      const ux = (b.x - a.x) / length;
+      const uy = (b.y - a.y) / length;
+      const gap = Math.min(9, length / 4);
+      return `M${(a.x + ux * gap).toFixed(1)} ${(a.y + uy * gap).toFixed(1)}` +
+        `L${(b.x - ux * gap).toFixed(1)} ${(b.y - uy * gap).toFixed(1)}`;
+    },
+
+    // The destination: a four-pointed star.
+    flarePath({x, y}) {
+      const at = (dx, dy) => `${(x + dx).toFixed(1)} ${(y + dy).toFixed(1)}`;
+      return `M${at(0, -11)}L${at(2.6, -2.6)}L${at(11, 0)}L${at(2.6, 2.6)}` +
+        `L${at(0, 11)}L${at(-2.6, 2.6)}L${at(-11, 0)}L${at(-2.6, -2.6)}Z`;
+    },
+
+    // A small ship on the leg being flown (CSS shows it only in flight).
+    shipMark(pts, currentIndex) {
+      const a = pts[currentIndex];
+      const b = pts[currentIndex + 1];
+      if (!a || !b) return '';
+      const angle = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
+      return `<path class="wikinaut-chart-ship" d="M9 0L-6 -5.5L-3 0L-6 5.5Z" transform="translate(` +
+        `${((a.x + b.x) / 2).toFixed(1)} ${((a.y + b.y) / 2).toFixed(1)}) rotate(${angle.toFixed(1)})"></path>`;
+    },
+
+    // Atlas graticule: meridians bowing away from the plate's center, and three parallels.
+    graticule(W) {
+      const {H} = StarMap;
+      let grid = '';
+      for (let k = -4; k <= 4; k += 1) {
+        const x = W / 2 + (k * W) / 8;
+        grid += `<path d="M${x.toFixed(1)} 0Q${(x + k * 9).toFixed(1)} ${H / 2} ${x.toFixed(1)} ${H}"></path>`;
       }
-      const overflow = entries[entries.length - 1].y - bottom;
-      if (overflow > 0) for (const entry of entries) entry.y -= overflow;
-      for (const entry of entries) entry.y = clamp(entry.y, top, bottom);
-    },
-
-    _layoutKey: '',
-    _layout: null,
-    _seed: 0,
-
-    // Which side of a star its name sits on. The old rule was a strict odd/even zig-zag on the
-    // hop index, which is half of why the plate read as machined — and it ignored where the
-    // course line actually runs, so a label could land straight on top of it. Put the name on
-    // the side the line ISN'T, break a near-tie with the chart's seed, and force it inward at
-    // the margins so a name can never fall off the plate.
-    LABEL_TOP: 10,        // baselines: the glyphs' ascender still has to fit above this
-    LABEL_BOTTOM: 171,
-
-    labelY(pts, idx, seed) {
-      const p = pts[idx];
-      const prev = pts[idx - 1] || p;
-      const next = pts[idx + 1] || p;
-      const neighbourY = (prev.y + next.y) / 2;
-      let above = neighbourY >= p.y;
-      if (Math.abs(neighbourY - p.y) < 2) above = seededUnit(seed, 'label', p.title) < 0.5;
-      // Flip only when the preferred side would actually run the name off the plate — the
-      // test is on the LABEL's own extent, not on the node's margin, or a node merely near
-      // the top of the band loses its natural side while 25px of clear space sits above it.
-      if (above && p.y - 9 < StarMap.LABEL_TOP) above = false;
-      if (!above && p.y + 15 > StarMap.LABEL_BOTTOM) above = true;
-      return clamp(above ? p.y - 9 : p.y + 15, StarMap.LABEL_TOP, StarMap.LABEL_BOTTOM);
-    },
-
-    pathData(pts) {
-      return pts
-        .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
-        .join(' ');
-    },
-
-    // Atlas graticule: two declination rings, the central meridians, and fine tick marks
-    // along the horizontal meridian like a plate's degree scale.
-    graticule() {
-      const {W, H} = StarMap;
-      const midY = H / 2;
-      let ticks = '';
-      for (let x = 16; x < W; x += 16) {
-        const len = x % 64 === 0 ? 3.5 : 2;
-        ticks += `<line class="wikinaut-chart-tick" x1="${x}" y1="${midY - len}" x2="${x}" y2="${midY + len}"></line>`;
+      for (const y of [H / 4, H / 2, (H * 3) / 4]) {
+        grid += `<path d="M0 ${y}Q${W / 2} ${(y + (y - H / 2) * 0.3).toFixed(1)} ${W} ${y}"></path>`;
       }
-      return `<g class="wikinaut-chart-grid">` +
-        `<circle class="wikinaut-chart-ring" cx="${W / 2}" cy="${midY}" r="${midY - 6}"></circle>` +
-        `<circle class="wikinaut-chart-ring" cx="${W / 2}" cy="${midY}" r="${midY - 28}"></circle>` +
-        `<line x1="0" y1="${midY}" x2="${W}" y2="${midY}"></line>` +
-        `<line x1="${W / 2}" y1="0" x2="${W / 2}" y2="${H}"></line>` +
-        `${ticks}</g>`;
+      return `<g class="wikinaut-chart-grid">${grid}</g>`;
     },
 
     // Scatter of fixed stars — seeded off the chart so two courses don't share a sky, and
     // deterministic so the field never crawls between re-inks.
-    stars(seed) {
-      const {W, H} = StarMap;
+    stars(seed, W) {
       let stars = '';
-      for (let i = 0; i < 28; i += 1) {
+      for (let i = 0; i < W / 14; i += 1) {
         const sx = seededUnit(seed, 'sx', i) * W;
-        const sy = seededUnit(seed, 'sy', i) * H;
-        const r = i % 6 === 0 ? 1.1 : 0.6;
-        stars += `<circle class="wikinaut-chart-star" cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${r}" opacity="${(0.25 + (i % 4) * 0.16).toFixed(2)}"></circle>`;
+        const sy = seededUnit(seed, 'sy', i) * StarMap.H;
+        const r = i % 7 === 0 ? 1.3 : 0.7;
+        stars += `<circle class="wikinaut-chart-star" cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${r}" opacity="${(0.2 + (i % 4) * 0.13).toFixed(2)}"></circle>`;
       }
       return stars;
     },
 
-    // Alternate-route underlay: the other equally-short routes, drawn as dimmer polylines
-    // through the SAME stars the selected route uses. They no longer stamp their own node
-    // circles — a shared page is one star, drawn once by render() — so the only thing an
-    // alternate contributes is its line and its lane color.
+    // Alternate-route underlay: the other equally-short routes, drawn as dimmer lines through the
+    // SAME stars the selected route uses, so all an alternate adds is its line and lane color.
     // Built via paletteRgba (not CSS var()): these land in SVG presentation attributes,
     // which don't resolve custom properties.
     alternatesMarkup(alternates, pos) {
       // The accent lane follows the player's color (rebuilt per render, so live color
       // changes track); the rest stay stock PALETTE — they're the contrast lanes, and
       // streakB here is a lane identity color, not the hyperspace streak.
-      const altColors = [paletteRgba('blue', 0.55), paletteRgba('purple', 0.55),
-        rgbaFromHex(Settings.colorway().base, 0.4), paletteRgba('blueGlow', 0.5),
-        paletteRgba('streakB', 0.45)];
-      let altMarkup = '';
-      alternates.forEach((alt) => {
-        if (alt.route.length < 2) return;
-        const altPts = alt.route.map((title, i) => pos.get(StarMap.nodeKey(i, title)));
-        if (altPts.some((p) => !p)) return;
-        const color = altColors[alt.lane % altColors.length];
-        altMarkup += `<g class="wikinaut-route-alt" style="stroke:${color}">` +
-          `<path d="${StarMap.pathData(altPts)}"></path></g>`;
-      });
-      return altMarkup;
+      const altColors = [paletteRgba('blue', 0.5), paletteRgba('purple', 0.5),
+        rgbaFromHex(Settings.colorway().base, 0.35), paletteRgba('blueGlow', 0.45),
+        paletteRgba('streakB', 0.4)];
+      let markup = '';
+      for (const alt of alternates) {
+        const pts = alt.route.map((title, i) => pos.get(StarMap.nodeKey(i, title)));
+        const d = pts.slice(1).map((p, i) => StarMap.legPath(pts[i], p)).join('');
+        markup += `<path class="wikinaut-route-alt" stroke="${altColors[alt.lane % altColors.length]}" d="${d}"></path>`;
+      }
+      return markup;
     },
   };
 
@@ -3848,8 +3845,7 @@
           Storage.save({...state, currentIndex});
         }
 
-        renderRoute(state.route, currentIndex, currentIndex + 1, alternateRoutes(),
-          runtime.routeIndex);
+        renderRoute(state.route, {currentIndex, animate: state.entry ? 'leg' : 'none'});
 
         const isFinal = currentIndex >= state.route.length - 1;
         const nextTitle = isFinal ? null : state.route[currentIndex + 1];
@@ -3902,6 +3898,7 @@
           Traversal.checkpoint();
           await Transition.arrive(state.entry);
           Traversal.checkpoint();
+          StarMap.inkLastLeg();
           // Consume the entry once used.
           Storage.saveRoute(state.route, {active: true, currentIndex});
         }
@@ -3978,6 +3975,7 @@
         // abort (or a back/forward restore) still sweeps everything through _clearFlightFx.
         if (!runtime.navigating) {
           LinkFx.clearReticle();
+          StarMap.inkLastLeg();   // in case the flight ended before the ship arrived
           JumpCover.hide();   // off-course, stalled, or no entry point: never leave a page veiled
           JourneyPortal.deactivate();
           if (dom.panel) delete dom.panel.dataset.jumping;  // un-fade if a jump aborted
@@ -4381,7 +4379,6 @@
 
     async arrive(route) {
       Storage.clear();
-      renderRoute(route, route.length - 1, -1, alternateRoutes(), runtime.routeIndex);
       setStatus(
         `Arrived at ${route[route.length - 1]} in ${jumpCount(route)}. ` +
           'Set a new destination to fly again.');
@@ -5721,6 +5718,7 @@
     createRoot();
     JumpCover.dropAbort();
     reserveScrollRoom();
+    StarMap.observe();
     Phase.set(PHASES.IDLE);
     bindEvents();
     Trail.init();
@@ -5752,9 +5750,10 @@
       // A saved course counts as a locked destination so Chart stays usable on reload.
       runtime.selectedPage = dom.input.value || null;
       if (state.active) dom.panel.dataset.resuming = 'true';  // chart opens without its unfold
-      renderRoute(
-        state.route, state.currentIndex || 0, (state.currentIndex || 0) + 1, alternateRoutes(),
-        runtime.routeIndex);
+      renderRoute(state.route, {
+        currentIndex: state.currentIndex || 0,
+        animate: state.active && state.entry ? 'leg' : 'none',
+      });
       updateRouteCycle();
       if (state.active) {
         setStatus('Resuming course — picking up where the ship left off…');

@@ -13,7 +13,7 @@
     }
 
     if (Titles.same(sourceTitle, targetTitle)) {
-      renderRoute([sourceTitle], 0);
+      renderRoute([sourceTitle], {currentIndex: 0});
       setStatus('You are already at your destination. Holding orbit.');
       Phase.set(PHASES.ARRIVED);
       dom.beginButton.disabled = true;
@@ -36,7 +36,7 @@
       runtime.routeIndex = 0;
       runtime.route = route;
       Storage.saveRoute(route, {routes, routeIndex: 0});
-      renderRoute(route, 0, 1, alternateRoutes(), runtime.routeIndex);
+      renderRoute(route, {currentIndex: 0, animate: 'course'});
       updateRouteCycle();
       setStatus(courseStatus('Course locked', route, routes, total));
       dom.beginButton.disabled = route.length < 2;
@@ -133,12 +133,13 @@
     runtime.routeIndex = (runtime.routeIndex + delta + n) % n;
     runtime.route = runtime.routes[runtime.routeIndex];
     Storage.saveRoute(runtime.route, {routes: runtime.routes, routeIndex: runtime.routeIndex});
-    renderRoute(runtime.route, 0, 1, alternateRoutes(), runtime.routeIndex);
+    renderRoute(runtime.route, {currentIndex: 0});
     updateRouteCycle();
   }
 
-  // Thin delegate kept so every call site keeps its historical name; the chart itself
-  // lives in the StarMap module below.
-  function renderRoute(route, currentIndex = -1, nextIndex = currentIndex + 1, alternates = [], lane = 0) {
-    StarMap.render(route, currentIndex, nextIndex, alternates, lane);
+  // Draws a route with the charted alternates under it. `animate` is 'course' only when a course
+  // has just been charted, 'leg' on the page a jump lands on, and 'none' for every redraw.
+  function renderRoute(route, {currentIndex = -1, animate = 'none'} = {}) {
+    StarMap.render(route,
+      {currentIndex, animate, alternates: alternateRoutes(), lane: runtime.routeIndex});
   }

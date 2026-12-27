@@ -30,8 +30,7 @@
           Storage.save({...state, currentIndex});
         }
 
-        renderRoute(state.route, currentIndex, currentIndex + 1, alternateRoutes(),
-          runtime.routeIndex);
+        renderRoute(state.route, {currentIndex, animate: state.entry ? 'leg' : 'none'});
 
         const isFinal = currentIndex >= state.route.length - 1;
         const nextTitle = isFinal ? null : state.route[currentIndex + 1];
@@ -84,6 +83,7 @@
           Traversal.checkpoint();
           await Transition.arrive(state.entry);
           Traversal.checkpoint();
+          StarMap.inkLastLeg();
           // Consume the entry once used.
           Storage.saveRoute(state.route, {active: true, currentIndex});
         }
@@ -160,6 +160,7 @@
         // abort (or a back/forward restore) still sweeps everything through _clearFlightFx.
         if (!runtime.navigating) {
           LinkFx.clearReticle();
+          StarMap.inkLastLeg();   // in case the flight ended before the ship arrived
           JumpCover.hide();   // off-course, stalled, or no entry point: never leave a page veiled
           JourneyPortal.deactivate();
           if (dom.panel) delete dom.panel.dataset.jumping;  // un-fade if a jump aborted
@@ -563,7 +564,6 @@
 
     async arrive(route) {
       Storage.clear();
-      renderRoute(route, route.length - 1, -1, alternateRoutes(), runtime.routeIndex);
       setStatus(
         `Arrived at ${route[route.length - 1]} in ${jumpCount(route)}. ` +
           'Set a new destination to fly again.');

@@ -369,14 +369,7 @@
     }
 
     /* Alternate equally-short routes: dim, thin underlay fan beneath the selected path. */
-    .wikinaut-route-alt path {
-      fill: none;
-      stroke-width: 1;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-      stroke-dasharray: 3 3;
-      opacity: 0.75;
-    }
+    .wikinaut-route-alt { fill: none; stroke-width: 1; stroke-linecap: round; stroke-dasharray: 3 4; }
 
     /* Star-chart screen — grows in place when a course is charted (data-expanded). */
     #wikinaut-starmap {
@@ -395,82 +388,56 @@
     }
     #wikinaut-starchart { display: block; width: 100%; height: 176px; }
 
-    /* Graticule: hairline chart-blue rings and meridians, like an atlas plate's grid. */
-    .wikinaut-chart-grid line { stroke: rgba(var(--wn-blue-rgb),0.22); stroke-width: 0.4; }
-    .wikinaut-chart-ring { fill: none; stroke: rgba(var(--wn-blue-rgb),0.26); stroke-width: 0.5; }
-    .wikinaut-chart-tick { stroke: rgba(var(--wn-blue-rgb),0.35); stroke-width: 0.6; }
+    /* Graticule: hairline chart-blue meridians and parallels, like an atlas plate's grid. */
+    .wikinaut-chart-grid path { fill: none; stroke: rgba(var(--wn-blue-rgb),0.2); stroke-width: 0.7; }
     .wikinaut-chart-star { fill: var(--wn-parchment); }
 
-    /* The voyage line: a dotted survey track with the plotted course inked in gold on top. */
-    #wikinaut-route-track {
+    /* The course: pencilled in dots, dashed while it is being flown, solid ink once flown. */
+    .wikinaut-leg, .wikinaut-leg-pencil {
       fill: none;
-      stroke: rgba(var(--wn-accent-rgb),0.30);
-      stroke-width: 1.2;
+      stroke: rgba(var(--wn-parchment-rgb),0.5);
+      stroke-width: 1.8;
       stroke-linecap: round;
-      stroke-dasharray: 0.5 5;
+      stroke-dasharray: 0.1 7;
     }
-    #wikinaut-route-path {
-      fill: none;
-      stroke: var(--wn-accent);
-      stroke-width: 1.4;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-      filter: drop-shadow(0 0 3px rgba(var(--wn-accent-rgb),0.45));
+    .wikinaut-leg.flown { stroke: var(--wn-accent); stroke-width: 2.6; stroke-dasharray: none; }
+    .wikinaut-leg.held { visibility: hidden; }
+    .wikinaut-chart-ship { display: none; fill: var(--wn-accent-hot); }
+    #wikinaut-panel:is([data-phase="countdown"], [data-phase="launching"], [data-phase="flying"]) .wikinaut-leg.current {
+      stroke: var(--wn-accent-glow);
+      stroke-dasharray: 7 6;
     }
+    #wikinaut-panel:is([data-phase="countdown"], [data-phase="launching"], [data-phase="flying"]) .wikinaut-chart-ship { display: block; }
 
-    .wikinaut-wp {
-      opacity: 0;
-      transform: scale(0.3);
-      transform-box: fill-box;
-      transform-origin: center;
-      animation: wikinaut-wp-pop 380ms cubic-bezier(.2,.8,.2,1) forwards;
-      animation-delay: var(--d, 0ms);
-    }
-    .wikinaut-wp-node { fill: var(--wn-space-ink); stroke: rgba(var(--wn-parchment-rgb),0.55); stroke-width: 1; }
-    .wikinaut-wp-core { fill: rgba(var(--wn-parchment-rgb),0.85); }
-    /* Star names in the atlas serif, italicized — the chart's signature lettering. */
+    .wikinaut-wp-node { fill: var(--wn-space-ink); stroke: rgba(var(--wn-parchment-rgb),0.65); stroke-width: 1.3; }
+    .wikinaut-wp.flown .wikinaut-wp-node { fill: var(--wn-accent); stroke: var(--wn-accent); }
+    .wikinaut-wp.current .wikinaut-wp-node { stroke: var(--wn-accent-glow); stroke-width: 2.2; }
+    /* A page several routes pass through is ONE star; a brighter rim marks where they converge. */
+    .wikinaut-wp.shared:not(.flown) .wikinaut-wp-node { stroke: rgba(var(--wn-parchment-rgb),0.9); }
+    /* Waypoints only the OTHER routes visit: quiet unlabelled markers. */
+    .wikinaut-wp.off-route .wikinaut-wp-node { stroke: rgba(var(--wn-blue-rgb),0.8); }
+    /* The destination is the brightest star on the plate. */
+    .wikinaut-wp.dest .wikinaut-wp-node { fill: var(--wn-accent-hot); stroke: none; }
+    .wikinaut-wp-leader { stroke: rgba(var(--wn-parchment-rgb),0.35); stroke-width: 0.7; }
+    /* Star names in the atlas serif, italicized: the chart's signature lettering. The plate-colored
+       outline keeps a name readable where a route line passes behind it. */
     .wikinaut-wp-label {
-      fill: rgba(var(--wn-parchment-rgb),0.78);
+      fill: rgba(var(--wn-parchment-rgb),0.86);
+      stroke: var(--wn-space-ink);
+      stroke-width: 5px;
+      stroke-linejoin: round;
+      paint-order: stroke;
       font-family: ${TYPE.chart};
       font-style: italic;
-      font-size: 8.5px;
-      letter-spacing: 0.2px;
     }
-    /* A page several routes pass through is ONE star — the layout is keyed on node identity,
-       so the paths converge on it. A wider halo makes that convergence read at a glance. */
-    .wikinaut-wp.shared .wikinaut-wp-node {
-      stroke: rgba(var(--wn-parchment-rgb),0.9);
-      stroke-width: 1.4;
-      filter: drop-shadow(0 0 4px rgba(var(--wn-blue-glow-rgb),0.5));
-    }
-    /* Waypoints only the OTHER routes visit: quiet unlabelled markers. */
-    .wikinaut-wp.off-route .wikinaut-wp-node {
-      stroke: rgba(var(--wn-blue-rgb),0.65);
-      stroke-width: 0.9;
-    }
-    .wikinaut-wp.current .wikinaut-wp-node { stroke: var(--wn-accent); }
-    #wikinaut-panel:is([data-phase="plotting"], [data-phase="course-ready"],
-        [data-phase="countdown"], [data-phase="launching"], [data-phase="flying"],
-        [data-phase="arrived"]) .wikinaut-wp.current .wikinaut-wp-node {
-      animation: wikinaut-wp-pulse 1.8s ease-in-out infinite;
-    }
-    .wikinaut-wp.current .wikinaut-wp-core { fill: var(--wn-accent); }
-    @keyframes wikinaut-wp-pulse {
-      0%,100% { filter: drop-shadow(0 0 3px rgba(var(--wn-accent-rgb),0.4)); }
-      50%     { filter: drop-shadow(0 0 8px rgba(var(--wn-accent-rgb),0.9)); }
-    }
-    .wikinaut-wp.current .wikinaut-wp-label { fill: var(--wn-accent-glow); }
-    .wikinaut-wp.next .wikinaut-wp-node { stroke: var(--wn-blue-glow); }
-    .wikinaut-wp.next .wikinaut-wp-core { fill: var(--wn-blue-glow); }
-    .wikinaut-wp.next .wikinaut-wp-label { fill: var(--wn-blue-glow); }
-    /* The destination is the brightest star on the plate. */
-    .wikinaut-wp.dest .wikinaut-wp-node { stroke: var(--wn-accent); stroke-width: 1.4; }
-    .wikinaut-wp.dest .wikinaut-wp-core { fill: var(--wn-accent-hot); }
+    .wikinaut-wp:is(.current, .dest) .wikinaut-wp-label { fill: var(--wn-accent-hot); }
 
-    @keyframes wikinaut-wp-pop {
-      from { opacity: 0; transform: scale(0.3); }
-      to   { opacity: 1; transform: scale(1); }
+    /* A newly charted course is plotted on from left to right; every later redraw is still. */
+    #wikinaut-starchart[data-plotting="true"] :is(.wikinaut-leg, .wikinaut-wp, .wikinaut-route-alt) {
+      animation: wikinaut-plot-on 260ms ease both;
+      animation-delay: var(--d, 0ms);
     }
+    @keyframes wikinaut-plot-on { from { opacity: 0; } }
 
     /* Atlas imprint line — the plate's publication cartouche. */
     #wikinaut-freshness {
@@ -1133,7 +1100,7 @@
        visuals when reduce is set; here we silence every surviving decorative CSS
        keyframe (engine pulse/orbit/flame flicker, launch gantry/smoke/shake/ignition/
        shockwave, hyperspace zoom/streaks/flash/tunnel/ring/stretch, reticle, bursts,
-       plotting blink, launch-ready pulse, waypoint pop/pulse, toast slide) so nothing
+       plotting blink, launch-ready pulse, toast slide) so nothing
        loops or jitters. */
     @media (prefers-reduced-motion: reduce) {
       #wikinaut-ship-shell .wikinaut-ship-body,
@@ -1147,13 +1114,9 @@
       .wikinaut-reveal-pulse,
       .wikinaut-toast,
       #wikinaut-panel[data-phase="plotting"] #wikinaut-status,
-      #wikinaut-panel[data-phase="course-ready"] #wikinaut-begin-button,
-      .wikinaut-wp,
-      .wikinaut-wp-node {
+      #wikinaut-panel[data-phase="course-ready"] #wikinaut-begin-button {
         animation: none !important;
       }
-      /* wp-pop starts waypoints at opacity 0 — without the animation they must land visible. */
-      .wikinaut-wp { opacity: 1; transform: none; }
       #wikinaut-route-card { background-position: 0 0; }
     }
   `;

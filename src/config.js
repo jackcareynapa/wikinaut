@@ -63,7 +63,8 @@
     autocompleteDebounceMs: 180,
     maxRoutes: 6,           // the backend sends at most 6 varied routes, but an older self-hosted
                             // one sends every path, so cap what the star map draws here too
-    routeSketchMs: 900,
+    routeSketchMs: 750,         // plotting a new course onto the star chart, left to right
+    legInkMs: 650,              // inking the leg just flown, after the ship arrives
     trailFadeMs: 1100,
     panelReservePx: 120,
     // The cover drawn over a page change (JumpCover). Only a jump this recent may draw one, so a
