@@ -20,6 +20,7 @@
       return;
     }
 
+    Recap.hide();
     Phase.set(PHASES.PLOTTING);
     setBusy(true, `Plotting a course: ${sourceTitle} → ${targetTitle}…`);
     closeSuggestions();
@@ -33,6 +34,7 @@
       const route = routes[0];
       runtime.routes = routes;
       runtime.routesTotal = total;
+      FlightClock.reset();
       runtime.routeIndex = 0;
       runtime.route = route;
       Storage.saveRoute(route, {routes, routeIndex: 0});

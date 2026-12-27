@@ -17,6 +17,15 @@
       .replace(/'/g, '&#39;');
   }
 
+  // "41 s", "1 min 12 s", "2 min"
+  function formatFlightTime(ms) {
+    const total = Math.max(1, Math.round(ms / 1000));
+    const minutes = Math.floor(total / 60);
+    const seconds = total % 60;
+    if (!minutes) return `${seconds} s`;
+    return seconds ? `${minutes} min ${seconds} s` : `${minutes} min`;
+  }
+
   // ─── Deterministic noise ─────────────────────────────────────────────────────
   // Seeds for anything that must LOOK scattered but be byte-identical on every render: the
   // star chart's node placement and its fixed-star field. A chart is re-inked whenever the

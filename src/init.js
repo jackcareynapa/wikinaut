@@ -29,6 +29,7 @@
     const state = Storage.load();
     if (state?.route?.length) {
       runtime.route = state.route;
+      runtime.flight = FlightClock.elapsed(state.flight) === null ? null : state.flight;
       // Restore the full route set on EVERY load, mid-flight included: the cycler needs it
       // pre-launch, and the star chart's identity layout needs it throughout the journey (the
       // pager itself stays gated to the course-ready phase, in cycleRoute and in CSS).
@@ -87,7 +88,13 @@
       y: state.entry ? state.entry.y + half : window.innerHeight * 0.4,
       onAbort: () => {
         // Hold the course here; init() then offers it like any other saved one.
-        Storage.save({...state, active: false, entry: undefined, jumpAt: undefined});
+        Storage.save({
+          ...state,
+          active: false,
+          entry: undefined,
+          jumpAt: undefined,
+          flight: FlightClock.stopped(state.flight) ?? undefined,
+        });
         JumpCover.hide();
       },
     });

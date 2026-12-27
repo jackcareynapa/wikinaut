@@ -61,6 +61,12 @@
         <button id="wikinaut-minimize-button" class="wikinaut-button secondary icon" type="button" title="Minimize console"
           aria-label="Minimize console" aria-controls="wikinaut-panel" aria-expanded="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6l5 5 5-5"></path></svg></button>
         <div id="wikinaut-route-card">
+          <div id="wikinaut-recap" role="group" aria-label="Arrival recap" hidden>
+            <div id="wikinaut-recap-title"><span>You have arrived at</span><strong id="wikinaut-recap-place"></strong></div>
+            <div id="wikinaut-recap-jumps" class="wikinaut-recap-figure"><strong></strong> <span></span></div>
+            <div id="wikinaut-recap-time" class="wikinaut-recap-figure"><strong></strong> <span>flight time</span></div>
+            <button id="wikinaut-recap-close" class="wikinaut-button secondary" type="button">Close</button>
+          </div>
           <div id="wikinaut-status" role="status">${IDLE_STATUS}</div>
           <div id="wikinaut-route-pager" hidden>
             <button id="wikinaut-route-prev" class="wikinaut-button secondary icon" type="button"
@@ -118,6 +124,11 @@
       tabJumps: root.querySelector('#wikinaut-tab-jumps'),
       tabLaunch: root.querySelector('#wikinaut-tab-launch'),
       settingsSection: root.querySelector('#wikinaut-settings-section'),
+      recap: root.querySelector('#wikinaut-recap'),
+      recapPlace: root.querySelector('#wikinaut-recap-place'),
+      recapJumps: root.querySelector('#wikinaut-recap-jumps'),
+      recapTime: root.querySelector('#wikinaut-recap-time'),
+      recapClose: root.querySelector('#wikinaut-recap-close'),
       status: root.querySelector('#wikinaut-status'),
       routePager: root.querySelector('#wikinaut-route-pager'),
       routePrev: root.querySelector('#wikinaut-route-prev'),
@@ -197,6 +208,10 @@
 
     dom.chartButton.addEventListener('click', chartCourse);
     dom.beginButton.addEventListener('click', onBeginButton);
+    dom.recapClose.addEventListener('click', Recap.close);
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !runtime.settingsOpen) Recap.close();
+    });
     dom.minimizeButton.addEventListener('click', Console.minimize);
     dom.tabOpen.addEventListener('click', () => {
       Console.open();

@@ -297,6 +297,31 @@
     #wikinaut-status[data-error="true"] { color: var(--wn-signal); }
     #wikinaut-status[data-error="true"]::before { content: '⚠ '; }
 
+    /* Arrival recap: the finished chart's title. The status line stays in the page for screen
+       readers, which announce it. */
+    #wikinaut-recap {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      gap: 6px 30px;
+      padding: 4px 4px 8px;
+      animation: wikinaut-plot-on 420ms ease both;
+    }
+    #wikinaut-recap[hidden], #wikinaut-recap [hidden] { display: none; }
+    #wikinaut-recap span { font: 500 13px/1.4 ${TYPE.label}; color: var(--wn-dim-white); }
+    #wikinaut-recap strong { display: block; font: 400 25px/1.1 ${TYPE.chart}; color: var(--wn-parchment); }
+    #wikinaut-recap-title { flex: 1 1 260px; min-width: 0; }
+    #wikinaut-recap-title strong { font-style: italic; font-size: 28px; color: var(--wn-accent-hot); overflow-wrap: anywhere; }
+    .wikinaut-recap-figure { white-space: nowrap; }
+    #wikinaut-recap-close { align-self: center; margin-left: auto; }
+    #wikinaut-panel[data-recap="true"] #wikinaut-status {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
     /* Coarse phase accents on the panel frame (data-phase is the single source of truth for
        "where are we in the flight loop"; data-launch/data-jumping/data-flying below are the
        finer per-beat FX timing set alongside phase transitions by their owning callers). */
@@ -816,8 +841,10 @@
     .wikinaut-ship-flame-core  { fill: #FFFFFF; }
     /* Cruise thrust: cyan flame, fast flicker (no orange). */
     #wikinaut-ship-shell[data-pose="walking"] .wikinaut-ship-flame,
+    #wikinaut-ship-shell[data-pose="victory"] .wikinaut-ship-flame,
     #wikinaut-ship-shell[data-pose="push"] .wikinaut-ship-flame { opacity: 1; }
     #wikinaut-ship-shell[data-pose="walking"] .wikinaut-ship-flame-flicker,
+    #wikinaut-ship-shell[data-pose="victory"] .wikinaut-ship-flame-flicker,
     #wikinaut-ship-shell[data-pose="push"] .wikinaut-ship-flame-flicker { animation: wikinaut-flame-flicker2 110ms steps(2) infinite; }
     /* Launch torch: longer, with a white-hot core + orange base (wins over cruise). */
     #wikinaut-ship-shell[data-thrust="launch"] .wikinaut-ship-flame { opacity: 1; transform: scaleX(1.55); }
@@ -832,9 +859,6 @@
     }
 
     .wikinaut-ship-body { transform-origin: 50% 50%; }
-    #wikinaut-ship-shell[data-pose="victory"] .wikinaut-ship-body { animation: wikinaut-orbit 2.4s linear infinite; }
-
-    @keyframes wikinaut-orbit { from { transform: rotate(0); } to { transform: rotate(360deg); } }
 
     /* ── Trail canvas ──────────────────────────────────────────────────── */
     #wikinaut-trail-canvas { position: fixed; inset: 0; pointer-events: none; z-index: 2147483001; }
@@ -1161,7 +1185,7 @@
     /* ── Reduced motion ────────────────────────────────────────────────────
        The JS flight path already collapses its timings and skips the warp/ignition
        visuals when reduce is set; here we silence every surviving decorative CSS
-       keyframe (engine pulse/orbit/flame flicker, launch gantry/smoke/shake/ignition/
+       keyframe (engine flame flicker, launch gantry/smoke/shake/ignition/
        shockwave, hyperspace zoom/streaks/flash/tunnel/ring/stretch, reticle, bursts,
        plotting blink, launch-ready pulse, toast slide) so nothing
        loops or jitters. */
@@ -1175,7 +1199,7 @@
       .wikinaut-reticle, .wikinaut-landing-burst,
       .wikinaut-ignition, .wikinaut-shockwave,
       .wikinaut-reveal-pulse,
-      .wikinaut-toast,
+      .wikinaut-toast, #wikinaut-recap,
       #wikinaut-panel[data-phase="plotting"] #wikinaut-status,
       #wikinaut-panel[data-phase="course-ready"] #wikinaut-begin-button {
         animation: none !important;

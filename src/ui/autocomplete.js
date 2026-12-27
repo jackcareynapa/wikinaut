@@ -49,9 +49,11 @@
     runtime.route = null;
     runtime.routes = null;
     runtime.routeIndex = 0;
+    runtime.routesTotal = 0;
     dom.beginButton.disabled = true;
     updateRouteCycle();
     if (!hadCourse) return;
+    Recap.hide();
     Storage.clear();
     renderRoute([]);
     setStatus(IDLE_STATUS);

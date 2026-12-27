@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wikinaut
 // @namespace    https://github.com/jackcareynapa/wikinaut
-// @version      1.2.0
+// @version      1.3.0
 // @description  Chart a course through Wikipedia. Wikinaut finds the shortest link-path to any article and flies you there through hyperspace.
 // @author       jackcareynapa
 // @match        https://en.wikipedia.org/wiki/*
@@ -488,6 +488,31 @@
     /* Faults switch the readout to the signal color — nothing else on the console is red. */
     #wikinaut-status[data-error="true"] { color: var(--wn-signal); }
     #wikinaut-status[data-error="true"]::before { content: '⚠ '; }
+
+    /* Arrival recap: the finished chart's title. The status line stays in the page for screen
+       readers, which announce it. */
+    #wikinaut-recap {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      gap: 6px 30px;
+      padding: 4px 4px 8px;
+      animation: wikinaut-plot-on 420ms ease both;
+    }
+    #wikinaut-recap[hidden], #wikinaut-recap [hidden] { display: none; }
+    #wikinaut-recap span { font: 500 13px/1.4 ${TYPE.label}; color: var(--wn-dim-white); }
+    #wikinaut-recap strong { display: block; font: 400 25px/1.1 ${TYPE.chart}; color: var(--wn-parchment); }
+    #wikinaut-recap-title { flex: 1 1 260px; min-width: 0; }
+    #wikinaut-recap-title strong { font-style: italic; font-size: 28px; color: var(--wn-accent-hot); overflow-wrap: anywhere; }
+    .wikinaut-recap-figure { white-space: nowrap; }
+    #wikinaut-recap-close { align-self: center; margin-left: auto; }
+    #wikinaut-panel[data-recap="true"] #wikinaut-status {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
 
     /* Coarse phase accents on the panel frame (data-phase is the single source of truth for
        "where are we in the flight loop"; data-launch/data-jumping/data-flying below are the
@@ -1008,8 +1033,10 @@
     .wikinaut-ship-flame-core  { fill: #FFFFFF; }
     /* Cruise thrust: cyan flame, fast flicker (no orange). */
     #wikinaut-ship-shell[data-pose="walking"] .wikinaut-ship-flame,
+    #wikinaut-ship-shell[data-pose="victory"] .wikinaut-ship-flame,
     #wikinaut-ship-shell[data-pose="push"] .wikinaut-ship-flame { opacity: 1; }
     #wikinaut-ship-shell[data-pose="walking"] .wikinaut-ship-flame-flicker,
+    #wikinaut-ship-shell[data-pose="victory"] .wikinaut-ship-flame-flicker,
     #wikinaut-ship-shell[data-pose="push"] .wikinaut-ship-flame-flicker { animation: wikinaut-flame-flicker2 110ms steps(2) infinite; }
     /* Launch torch: longer, with a white-hot core + orange base (wins over cruise). */
     #wikinaut-ship-shell[data-thrust="launch"] .wikinaut-ship-flame { opacity: 1; transform: scaleX(1.55); }
@@ -1024,9 +1051,6 @@
     }
 
     .wikinaut-ship-body { transform-origin: 50% 50%; }
-    #wikinaut-ship-shell[data-pose="victory"] .wikinaut-ship-body { animation: wikinaut-orbit 2.4s linear infinite; }
-
-    @keyframes wikinaut-orbit { from { transform: rotate(0); } to { transform: rotate(360deg); } }
 
     /* ── Trail canvas ──────────────────────────────────────────────────── */
     #wikinaut-trail-canvas { position: fixed; inset: 0; pointer-events: none; z-index: 2147483001; }
@@ -1353,7 +1377,7 @@
     /* ── Reduced motion ────────────────────────────────────────────────────
        The JS flight path already collapses its timings and skips the warp/ignition
        visuals when reduce is set; here we silence every surviving decorative CSS
-       keyframe (engine pulse/orbit/flame flicker, launch gantry/smoke/shake/ignition/
+       keyframe (engine flame flicker, launch gantry/smoke/shake/ignition/
        shockwave, hyperspace zoom/streaks/flash/tunnel/ring/stretch, reticle, bursts,
        plotting blink, launch-ready pulse, toast slide) so nothing
        loops or jitters. */
@@ -1367,7 +1391,7 @@
       .wikinaut-reticle, .wikinaut-landing-burst,
       .wikinaut-ignition, .wikinaut-shockwave,
       .wikinaut-reveal-pulse,
-      .wikinaut-toast,
+      .wikinaut-toast, #wikinaut-recap,
       #wikinaut-panel[data-phase="plotting"] #wikinaut-status,
       #wikinaut-panel[data-phase="course-ready"] #wikinaut-begin-button {
         animation: none !important;
@@ -1385,6 +1409,9 @@
     routes: null,       // all equally-short routes from the last chart (≤ CONFIG.maxRoutes)
     routeIndex: 0,      // which of `routes` is selected
     routesTotal: 0,     // how many equally short routes exist, charted or not
+    // {flownMs, launchedAt} for the recap's flight time (see FlightClock), or null if this course
+    // came from a version that didn't keep one.
+    flight: null,
     selectedPage: null,
     figureAngle: 0,
     isWalking: false,
@@ -2045,6 +2072,12 @@
         <button id="wikinaut-minimize-button" class="wikinaut-button secondary icon" type="button" title="Minimize console"
           aria-label="Minimize console" aria-controls="wikinaut-panel" aria-expanded="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6l5 5 5-5"></path></svg></button>
         <div id="wikinaut-route-card">
+          <div id="wikinaut-recap" role="group" aria-label="Arrival recap" hidden>
+            <div id="wikinaut-recap-title"><span>You have arrived at</span><strong id="wikinaut-recap-place"></strong></div>
+            <div id="wikinaut-recap-jumps" class="wikinaut-recap-figure"><strong></strong> <span></span></div>
+            <div id="wikinaut-recap-time" class="wikinaut-recap-figure"><strong></strong> <span>flight time</span></div>
+            <button id="wikinaut-recap-close" class="wikinaut-button secondary" type="button">Close</button>
+          </div>
           <div id="wikinaut-status" role="status">${IDLE_STATUS}</div>
           <div id="wikinaut-route-pager" hidden>
             <button id="wikinaut-route-prev" class="wikinaut-button secondary icon" type="button"
@@ -2102,6 +2135,11 @@
       tabJumps: root.querySelector('#wikinaut-tab-jumps'),
       tabLaunch: root.querySelector('#wikinaut-tab-launch'),
       settingsSection: root.querySelector('#wikinaut-settings-section'),
+      recap: root.querySelector('#wikinaut-recap'),
+      recapPlace: root.querySelector('#wikinaut-recap-place'),
+      recapJumps: root.querySelector('#wikinaut-recap-jumps'),
+      recapTime: root.querySelector('#wikinaut-recap-time'),
+      recapClose: root.querySelector('#wikinaut-recap-close'),
       status: root.querySelector('#wikinaut-status'),
       routePager: root.querySelector('#wikinaut-route-pager'),
       routePrev: root.querySelector('#wikinaut-route-prev'),
@@ -2181,6 +2219,10 @@
 
     dom.chartButton.addEventListener('click', chartCourse);
     dom.beginButton.addEventListener('click', onBeginButton);
+    dom.recapClose.addEventListener('click', Recap.close);
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !runtime.settingsOpen) Recap.close();
+    });
     dom.minimizeButton.addEventListener('click', Console.minimize);
     dom.tabOpen.addEventListener('click', () => {
       Console.open();
@@ -2377,9 +2419,11 @@
     runtime.route = null;
     runtime.routes = null;
     runtime.routeIndex = 0;
+    runtime.routesTotal = 0;
     dom.beginButton.disabled = true;
     updateRouteCycle();
     if (!hadCourse) return;
+    Recap.hide();
     Storage.clear();
     renderRoute([]);
     setStatus(IDLE_STATUS);
@@ -2541,6 +2585,7 @@
       return;
     }
 
+    Recap.hide();
     Phase.set(PHASES.PLOTTING);
     setBusy(true, `Plotting a course: ${sourceTitle} → ${targetTitle}…`);
     closeSuggestions();
@@ -2554,6 +2599,7 @@
       const route = routes[0];
       runtime.routes = routes;
       runtime.routesTotal = total;
+      FlightClock.reset();
       runtime.routeIndex = 0;
       runtime.route = route;
       Storage.saveRoute(route, {routes, routeIndex: 0});
@@ -2740,6 +2786,55 @@
         dom.tabJumps.textContent =
           here > 0 ? `${jumpCount(route.slice(here))} left` : jumpCount(route);
       }
+    },
+  };
+
+  // ─── Arrival recap ───────────────────────────────────────────────────────────
+  // Shown once, inside the console over the finished chart: where the ship arrived, in how many
+  // jumps, and how long it flew. Nothing is stored, so closing it, charting again or leaving the
+  // page is the end of it.
+  const Recap = {
+    // flightMs is null when the time isn't known (a flight begun on a version that didn't keep it).
+    show(route, flightMs) {
+      const destination = route[route.length - 1];
+      const hops = route.length - 1;
+      const time = flightMs === null ? '' : formatFlightTime(flightMs);
+      dom.recapPlace.textContent = destination;
+      dom.recapJumps.querySelector('strong').textContent = String(hops);
+      dom.recapJumps.querySelector('span').textContent = hops === 1 ? 'jump' : 'jumps';
+      dom.recapTime.querySelector('strong').textContent = time;
+      dom.recapTime.hidden = !time;
+      // The status line is visually replaced by the recap, but it is still what a screen reader
+      // announces, so the news arrives without focus being moved.
+      setStatus(`Arrived at ${destination} in ${jumpCount(route)}${time ? `, ${time}` : ''}.`);
+      dom.panel.dataset.recap = 'true';
+      dom.recap.hidden = false;
+    },
+
+    get isOpen() {
+      return Boolean(dom.recap) && !dom.recap.hidden;
+    },
+
+    // Take it down without touching anything else: a new course is about to use the console.
+    hide() {
+      if (!Recap.isOpen) return;
+      dom.recap.hidden = true;
+      delete dom.panel.dataset.recap;
+    },
+
+    // The player is done with it: clear the finished course and put the console back as it was.
+    close() {
+      if (!Recap.isOpen) return;
+      const hadFocus = dom.recap.contains(document.activeElement);
+      Recap.hide();
+      runtime.route = null;
+      runtime.routes = null;
+      runtime.routeIndex = 0;
+      runtime.routesTotal = 0;
+      renderRoute([]);
+      setStatus(IDLE_STATUS);
+      Console.release();
+      if (hadFocus) (dom.tab.hidden ? dom.input : dom.tabOpen).focus({preventScroll: true});
     },
   };
 
@@ -3102,6 +3197,36 @@
   // reads the charted route the atlas above just drew; keep the section header so the
   // FX/engine boundary grep in CLAUDE.md does not mistake it for part of StarMap.
 
+  // Time spent flying: from liftoff to arrival, page loads included, minus any time spent aborted or
+  // stalled. Wall-clock times, because every page of the flight is a new document. The record rides
+  // along in the saved route.
+  const FlightClock = {
+    // The time flown so far, or null for a missing or nonsensical record.
+    elapsed(flight = runtime.flight) {
+      if (!flight || !Number.isFinite(flight.flownMs) || !Number.isFinite(flight.launchedAt)) return null;
+      const leg = flight.launchedAt ? Date.now() - flight.launchedAt : 0;
+      return flight.flownMs >= 0 && leg >= 0 ? flight.flownMs + leg : null;
+    },
+
+    // The same record with the clock stopped.
+    stopped(flight = runtime.flight) {
+      const flownMs = FlightClock.elapsed(flight);
+      return flownMs === null ? null : {flownMs, launchedAt: 0};
+    },
+
+    reset() {
+      runtime.flight = {flownMs: 0, launchedAt: 0};
+    },
+
+    start() {
+      if (runtime.flight) runtime.flight = {...FlightClock.stopped(), launchedAt: Date.now()};
+    },
+
+    stop() {
+      runtime.flight = FlightClock.stopped();
+    },
+  };
+
   async function beginWalk() {
     const route = runtime.route || Storage.load()?.route;
     if (!route || route.length < 2) {
@@ -3119,6 +3244,7 @@
 
     runtime.abortRequested = false;
     runtime.navigating = false;
+    if (currentIndex === 0) FlightClock.reset();   // from the top; partway along, the time carries on
     Storage.saveRoute(route, {active: true, currentIndex});
     dom.beginButton.disabled = true;
 
@@ -3164,6 +3290,8 @@
       Traversal.checkpoint();
       Phase.set(PHASES.LAUNCHING);
       setStatus('Launch!');
+      FlightClock.start();
+      Storage.saveRoute(route, {active: true, currentIndex});
       await LaunchSequence.liftoff(reduce);
       Traversal.checkpoint();
     } catch (error) {
@@ -3441,6 +3569,7 @@
         targetTitle: route[route.length - 1] ?? '',
         routes: runtime.routes ?? undefined,
         routeIndex: runtime.routeIndex ?? 0,
+        flight: runtime.flight ?? undefined,
         routesTotal: runtime.routesTotal || undefined,
         ...extras,
       });
@@ -3995,6 +4124,100 @@
     },
   };
 
+  // ─── Finale — the ship's last loop ───────────────────────────────────────────
+  // At the destination the ship pulls one loop out of the heading it arrived on, then climbs away
+  // and out of the window. The wake draws the loop; nothing else is animated, so it costs what a
+  // cruise does. Pure FX: the caller decides what arriving means.
+  const Finale = {
+    LOOP_MS: 1500,
+    EXIT_MS: 600,
+
+    // Resolves true once the ship has left, or false as soon as keepGoing() says to stop (the
+    // player has moved on to another course). Either way the ship is hidden.
+    async play(keepGoing) {
+      const half = CONFIG.figureSize / 2;
+      const start = {x: runtime.figurePosition.x + half, y: runtime.figurePosition.y + half};
+      const path = Finale.plan(start, (runtime.figureAngle * Math.PI) / 180);
+      const loopMs = beat(Finale.LOOP_MS);
+      const exitMs = beat(Finale.EXIT_MS);
+
+      let stopped = false;
+      await animate(loopMs + exitMs, (progress, now) => {
+        if (stopped || !keepGoing()) {
+          stopped = true;
+          return;
+        }
+        const elapsed = progress * (loopMs + exitMs);
+        const {x, y, heading} = path.at(elapsed / loopMs, (elapsed - loopMs) / exitMs, exitMs / loopMs);
+        Figure.place(x - half, y - half, (heading * 180) / Math.PI);
+        Trail.addPoint(x - half, y - half, now);
+      });
+      Figure.hide();
+      return !stopped;
+    },
+
+    // The loop turns toward whichever side has room, as wide as the window allows, and runs on past
+    // the full circle until the ship points as far upward as another half turn can bring it.
+    plan(start, heading) {
+      const margin = CONFIG.figureSize / 2 + 8;
+      const W = window.innerWidth;
+      const H = window.innerHeight;
+      const overflow = (side, radius) => {
+        const cx = start.x - side * Math.sin(heading) * radius;
+        const cy = start.y + side * Math.cos(heading) * radius;
+        return Math.max(0, margin - (cx - radius), cx + radius - (W - margin),
+          margin - (cy - radius), cy + radius - (H - margin));
+      };
+      let radius = Math.min(96, W * 0.2, H * 0.2);
+      let side = 1;
+      for (; ; radius *= 0.85) {
+        side = overflow(1, radius) <= overflow(-1, radius) ? 1 : -1;
+        if (radius < 44 || !overflow(side, radius)) break;
+      }
+
+      let extra = 0;
+      for (let r = 0; r <= Math.PI; r += Math.PI / 12) {
+        if (Math.sin(heading + side * r) < Math.sin(heading + side * extra)) extra = r;
+      }
+      const turn = Math.PI * 2 + extra;
+      const cx = start.x - side * Math.sin(heading) * radius;
+      const cy = start.y + side * Math.cos(heading) * radius;
+      // Arriving in a corner, no loop fits from where the ship is. The circle then drifts into the
+      // window over the first half turn, and the clamp holds the ship inside until it has.
+      const driftX = clamp(cx, margin + radius, W - margin - radius) - cx;
+      const driftY = clamp(cy, margin + radius, H - margin - radius) - cy;
+      const onLoop = (angle) => {
+        const t = Math.min(1, angle / Math.PI);
+        const drift = t * t * (3 - 2 * t);
+        return {
+          x: clamp(cx + driftX * drift + side * Math.sin(heading + side * angle) * radius, margin, W - margin),
+          y: clamp(cy + driftY * drift - side * Math.cos(heading + side * angle) * radius, margin, H - margin),
+          heading: heading + side * angle,
+        };
+      };
+      const last = onLoop(turn);
+      const arc = turn * radius;
+      const away = Math.hypot(W, H);   // from anywhere in the window, this clears its edge
+
+      return {
+        // loop: 0 at the start, 1 where the exit begins; exit: 0 to 1 over the climb-out.
+        // exitShare: the exit's length as a fraction of the loop's.
+        at(loop, exit, exitShare) {
+          if (exit <= 0) return onLoop(turn * (loop * loop * (3 - loop)) / 2);
+          // The loop pulls away from rest and ends at 1.5x its mean speed; the climb starts at
+          // exactly that speed and builds, so there is no kick where they meet.
+          const carried = 1.5 * arc * exitShare * exit;
+          const gone = carried + Math.max(0, away - 1.5 * arc * exitShare) * exit * exit;
+          return {
+            x: last.x + Math.cos(last.heading) * gone,
+            y: last.y + Math.sin(last.heading) * gone,
+            heading: last.heading,
+          };
+        },
+      };
+    },
+  };
+
   // ─── Traversal ───────────────────────────────────────────────────────────────
 
   const Traversal = {
@@ -4140,6 +4363,7 @@
         console.error('[Wikinaut]', error.code || 'wn/unknown', error);
         setStatus(error.message || 'The ship hit unexpected turbulence. Try again.', {isError: true});
         showToast('Something went sideways. You can try again or chart a new course.');
+        FlightClock.stop();
         Storage.saveRoute(state?.route ?? [], {
           currentIndex: Number.isInteger(state?.currentIndex) ? state.currentIndex : 0,
         });
@@ -4560,34 +4784,38 @@
     },
 
     async arrive(route) {
+      const flightMs = FlightClock.elapsed();
+      const destination = route[route.length - 1];
       Storage.clear();
-      setStatus(
-        `Arrived at ${route[route.length - 1]} in ${jumpCount(route)}. ` +
-          'Set a new destination to fly again.');
+      setStatus(`Arrived at ${destination} in ${jumpCount(route)}.`);
       Phase.set(PHASES.ARRIVED);
-      // Victory flourish where the ship dropped out of warp, then it departs (fades out) —
-      // the ship only exists for the duration of a flight.
+      dom.beginButton.disabled = true;
+      runtime.route = route;
+
       Figure.show();
       Figure.pose('victory');
       const vx = runtime.figurePosition.x + CONFIG.figureSize / 2;
       const vy = runtime.figurePosition.y + CONFIG.figureSize / 2;
       LinkFx.landingBurst(vx, vy);   // celebratory shock-rings at the destination
       Trail.burst(vx, vy, 26);       // and a shower of sparks
-      dom.beginButton.disabled = true;
-      runtime.route = route;
-      await sleep(prefersReducedMotion() ? beat(600) : beat(1600));
-      Figure.hide();
-      Trail.clear();
+      const here = () => Phase.is(PHASES.ARRIVED);
+      if (prefersReducedMotion()) {
+        await sleep(beat(600));
+        Figure.hide();
+      } else {
+        await Finale.play(here);
+      }
+      // The console is usable during the finale. If the player has already typed or charted
+      // something new, this flight has nothing more to say.
+      if (!here()) return;
+
       Phase.set(PHASES.IDLE);
       // The destination is reached: clear it so the console reads as ready for the next
       // voyage rather than offering to chart the course just flown (focus is left alone).
-      // Only if it still names this destination: the player may already be typing the next.
-      if (Titles.same(dom.input.value.trim(), route[route.length - 1])) {
-        dom.input.value = '';
-        runtime.selectedPage = null;
-      }
+      dom.input.value = '';
+      runtime.selectedPage = null;
       updateChartGate();
-      Console.release();
+      Recap.show(route, flightMs);
     },
 
     // ─── Abort ──────────────────────────────────────────────────────────────────
@@ -4606,6 +4834,7 @@
       if (Array.isArray(route) && here >= route.length - 1) return;
 
       runtime.abortRequested = true;
+      FlightClock.stop();
       if (here !== -1) Storage.saveRoute(route, {active: false, currentIndex: here});
       else Storage.clear();
       Traversal._clearFlightFx();
@@ -5876,6 +6105,15 @@
       .replace(/'/g, '&#39;');
   }
 
+  // "41 s", "1 min 12 s", "2 min"
+  function formatFlightTime(ms) {
+    const total = Math.max(1, Math.round(ms / 1000));
+    const minutes = Math.floor(total / 60);
+    const seconds = total % 60;
+    if (!minutes) return `${seconds} s`;
+    return seconds ? `${minutes} min ${seconds} s` : `${minutes} min`;
+  }
+
   // ─── Deterministic noise ─────────────────────────────────────────────────────
   // Seeds for anything that must LOOK scattered but be byte-identical on every render: the
   // star chart's node placement and its fixed-star field. A chart is re-inked whenever the
@@ -5944,6 +6182,7 @@
     const state = Storage.load();
     if (state?.route?.length) {
       runtime.route = state.route;
+      runtime.flight = FlightClock.elapsed(state.flight) === null ? null : state.flight;
       // Restore the full route set on EVERY load, mid-flight included: the cycler needs it
       // pre-launch, and the star chart's identity layout needs it throughout the journey (the
       // pager itself stays gated to the course-ready phase, in cycleRoute and in CSS).
@@ -6002,7 +6241,13 @@
       y: state.entry ? state.entry.y + half : window.innerHeight * 0.4,
       onAbort: () => {
         // Hold the course here; init() then offers it like any other saved one.
-        Storage.save({...state, active: false, entry: undefined, jumpAt: undefined});
+        Storage.save({
+          ...state,
+          active: false,
+          entry: undefined,
+          jumpAt: undefined,
+          flight: FlightClock.stopped(state.flight) ?? undefined,
+        });
         JumpCover.hide();
       },
     });
