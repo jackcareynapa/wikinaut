@@ -45,6 +45,25 @@
     return out;
   }
 
+  // The reverse, for color drawn straight onto a light article: darken toward black until it stands
+  // out from white at 3:1.
+  function ensureOnLight(hex, maxLum = 0.3) {
+    let out = hex;
+    for (let i = 0; i < 12 && relativeLuminance(out) > maxLum; i += 1) {
+      out = mixHex(out, '#000000', 0.1);
+    }
+    return out;
+  }
+
+  // Whether the article is in Wikipedia's dark theme. Same rule as JUMP_VEIL_CSS: the skin's own
+  // class decides, and the system color scheme counts only when the skin says to follow it.
+  const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+  function pageIsDark() {
+    const skin = document.documentElement.classList;
+    return skin.contains('skin-theme-clientpref-night') ||
+      (skin.contains('skin-theme-clientpref-os') && systemDark.matches);
+  }
+
   // rgba() string from an arbitrary hex — like paletteRgba, for SVG presentation
   // attributes where var() can't resolve, but fed by the player's color.
   function rgbaFromHex(hex, alpha) {
@@ -66,6 +85,7 @@
       deep: mixHex(base, '#000000', 0.20),     // launch-key shadow stop (≈ stock accentDeep)
       streakA: mixHex(base, '#FFFFFF', 0.45),  // hyperspace streaks: pale…
       streakB: mixHex(base, '#000000', 0.25),  // …and deep
+      onLight: ensureOnLight(base),            // the same color where it must show on white
       trailCore: mixHex(base, '#FFFFFF', 0.40),
       trailTail: mixHex(mixHex(base, '#808080', 0.30), '#000000', 0.30), // desaturated ember
       // Console body text. These carry most of the panel's lettering, so they are mixed
