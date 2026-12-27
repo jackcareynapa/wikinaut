@@ -55,6 +55,7 @@
     backendUrlKey: 'wikinaut:backendUrl',
     routeStorageKey: 'wikinautState:v1',
     settingsStorageKey: 'wikinautSettings:v1',
+    minimizedKey: 'wikinaut:consoleMinimized',
     routesCacheKey: 'wikinaut:routes:v2',
     aliasCacheKey: 'wikinaut:aliases:v1',
     routesCacheTtlMs: 15 * 60 * 1000,  // charted routes go stale gracefully — the graph is a
@@ -256,7 +257,7 @@
       z-index: 2147483000;
       width: min(960px, calc(100vw - 28px));
       display: grid;
-      grid-template-columns: 1fr auto auto auto;
+      grid-template-columns: 1fr auto auto auto auto;
       align-items: center;
       gap: 10px 12px;
       padding: 13px 18px;
@@ -477,6 +478,13 @@
       color: var(--wn-accent-glow);
       margin-bottom: 6px;
     }
+    /* In flight the readout keeps to one line: a wrapped one made the console taller, which slid the
+       live Abort key out from under the pointer. */
+    #wikinaut-panel:is([data-phase="countdown"], [data-phase="launching"], [data-phase="flying"]) #wikinaut-status {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
     /* Faults switch the readout to the signal color — nothing else on the console is red. */
     #wikinaut-status[data-error="true"] { color: var(--wn-signal); }
     #wikinaut-status[data-error="true"]::before { content: '⚠ '; }
@@ -633,6 +641,8 @@
     /* Atlas imprint line — the plate's publication cartouche. */
     #wikinaut-freshness {
       margin-top: 5px;
+      min-height: 14px;   /* the date loads late; it must not push the Abort key up */
+      line-height: 14px;
       font-family: ${TYPE.label};
       font-size: 9.5px;
       font-weight: 600;
@@ -816,6 +826,56 @@
       /* Same expanding-ring curve as a touchdown burst — element size sets the reach. */
       animation: wikinaut-landing-burst 640ms cubic-bezier(.2,.7,.3,1) forwards;
     }
+
+    /* ── Minimized tab ─────────────────────────────────────────────────── */
+
+    #wikinaut-panel[data-minimized="true"] { display: none; }
+    /* Lined up with the console's right edge, which also keeps it off Wikipedia's own button in
+       the bottom right corner. */
+    #wikinaut-tab {
+      position: fixed;
+      right: max(14px, calc((100% - 960px) / 2));
+      bottom: 0;
+      z-index: 2147483000;
+      display: flex;
+      max-width: calc(100vw - 28px);
+      overflow: hidden;
+      background: linear-gradient(180deg, #181E31 0%, #10141F 100%);
+      border: 1px solid rgba(0,0,0,0.65);
+      border-bottom: none;
+      border-radius: 6px 6px 0 0;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 4px 18px rgba(0,0,0,0.4);
+    }
+    #wikinaut-tab[hidden], #wikinaut-tab [hidden] { display: none; }
+    #wikinaut-tab button {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      height: 40px;
+      min-width: 0;
+      padding: 0 14px;
+      border: none;
+      background: transparent;
+      color: var(--wn-parchment);
+      font: 600 13px ${TYPE.label};
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background 120ms;
+    }
+    #wikinaut-tab button:hover { background: rgba(var(--wn-accent-rgb),0.12); }
+    #wikinaut-tab button:focus-visible { outline: 2px solid var(--wn-accent-glow); outline-offset: -3px; }
+    #wikinaut-tab svg { flex: none; fill: var(--wn-accent); }
+    #wikinaut-tab-course { overflow: hidden; text-overflow: ellipsis; }
+    #wikinaut-tab-course[data-course="true"] { font: italic 15px ${TYPE.chart}; }
+    #wikinaut-tab-jumps { flex: none; color: var(--wn-dim-white); font-weight: 500; }
+    #wikinaut-tab-jumps:empty { display: none; }
+    #wikinaut-tab #wikinaut-tab-launch {
+      flex: none;
+      background: linear-gradient(180deg, var(--wn-accent-glow) 0%, var(--wn-accent) 60%, var(--wn-accent-deep) 100%);
+      color: var(--wn-ink);
+    }
+    #wikinaut-tab #wikinaut-tab-launch:hover { background: var(--wn-accent-glow); }
+    #wikinaut-tab #wikinaut-tab-launch:focus-visible { outline-color: var(--wn-ink); }
 
     /* ── Settings drawer ───────────────────────────────────────────────── */
 
@@ -1171,6 +1231,10 @@
        the plate's paint and on each OTHER child, never an opacity on the panel, which would take
        the key with it. */
     #wikinaut-panel > * { transition: opacity 220ms ease; }
+    /* That rule outranks .wikinaut-button, so the keys' own easing has to be restated with it. */
+    #wikinaut-panel > .wikinaut-button {
+      transition: opacity 220ms ease, box-shadow 120ms, background 120ms, color 120ms, transform 80ms;
+    }
     #wikinaut-panel[data-jumping="true"] {
       pointer-events: none;
       z-index: 2147483647;   /* over the hyperspace field, so the flash can't bury the key */
@@ -1280,7 +1344,7 @@
     /* ── Responsive ────────────────────────────────────────────────────── */
 
     @media (max-width: 640px) {
-      #wikinaut-panel { grid-template-columns: 1fr auto auto; gap: 8px; padding: 10px 12px; }
+      #wikinaut-panel { grid-template-columns: 1fr auto auto auto; gap: 8px; padding: 10px 12px; }
       .wikinaut-field { grid-column: 1 / -1; }
       .wikinaut-button:not(.icon) { padding-left: 9px; padding-right: 9px; }
       #wikinaut-settings-section { grid-template-columns: auto 1fr; }
@@ -1385,6 +1449,7 @@
         dom.panel.dataset.flying = next === PHASES.FLYING ? 'true' : 'false';
       }
       syncFlightControls(prev);
+      Console.sync();
     },
     is(...names) {
       return names.includes(runtime.phase);
@@ -1974,6 +2039,8 @@
         <button id="wikinaut-begin-button" class="wikinaut-button secondary" type="button" disabled>Launch</button>
         <button id="wikinaut-settings-button" class="wikinaut-button secondary icon" type="button" title="Console settings"
           aria-label="Console settings" aria-controls="wikinaut-settings-section" aria-expanded="false"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="2.4"></circle><path d="M8 1.4v2M8 12.6v2M1.4 8h2M12.6 8h2M3.3 3.3l1.5 1.5M11.2 11.2l1.5 1.5M12.7 3.3l-1.5 1.5M4.8 11.2l-1.5 1.5"></path></svg></button>
+        <button id="wikinaut-minimize-button" class="wikinaut-button secondary icon" type="button" title="Minimize console"
+          aria-label="Minimize console" aria-controls="wikinaut-panel" aria-expanded="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6l5 5 5-5"></path></svg></button>
         <div id="wikinaut-route-card">
           <div id="wikinaut-status" role="status">${IDLE_STATUS}</div>
           <div id="wikinaut-route-pager" hidden>
@@ -2006,6 +2073,11 @@
           <button id="wikinaut-settings-reset" class="wikinaut-button secondary" type="button">Reset speed &amp; color</button>
         </div>
       </section>
+      <div id="wikinaut-tab" role="group" aria-label="Wikinaut" hidden>
+        <button id="wikinaut-tab-open" type="button" aria-controls="wikinaut-panel" aria-expanded="false"
+          title="Open the Wikinaut console"><svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1L17 17L10 13.5L3 17Z"></path></svg><span id="wikinaut-tab-course"></span><span id="wikinaut-tab-jumps"></span></button>
+        <button id="wikinaut-tab-launch" type="button" hidden>Launch</button>
+      </div>
     `;
     document.documentElement.append(root);
 
@@ -2020,6 +2092,12 @@
       chartButton: root.querySelector('#wikinaut-chart-button'),
       beginButton: root.querySelector('#wikinaut-begin-button'),
       settingsButton: root.querySelector('#wikinaut-settings-button'),
+      minimizeButton: root.querySelector('#wikinaut-minimize-button'),
+      tab: root.querySelector('#wikinaut-tab'),
+      tabOpen: root.querySelector('#wikinaut-tab-open'),
+      tabCourse: root.querySelector('#wikinaut-tab-course'),
+      tabJumps: root.querySelector('#wikinaut-tab-jumps'),
+      tabLaunch: root.querySelector('#wikinaut-tab-launch'),
       settingsSection: root.querySelector('#wikinaut-settings-section'),
       status: root.querySelector('#wikinaut-status'),
       routePager: root.querySelector('#wikinaut-route-pager'),
@@ -2051,10 +2129,14 @@
     spacer.setAttribute('aria-hidden', 'true');
     document.body.append(spacer);
     const bottomGap = 16 + 8;   // the console's bottom offset, plus a little air
-    new ResizeObserver(() => {
-      spacer.style.height = `${Math.ceil(dom.panel.offsetHeight + bottomGap)}px`;
+    const observer = new ResizeObserver(() => {
+      // Whichever of the two is showing; the other measures 0. The tab sits flush to the edge.
+      const height = dom.panel.offsetHeight ? dom.panel.offsetHeight + bottomGap : dom.tab.offsetHeight + 8;
+      spacer.style.height = `${Math.ceil(height)}px`;
       positionToast();
-    }).observe(dom.panel);
+    });
+    observer.observe(dom.panel);
+    observer.observe(dom.tab);
   }
 
   function closeSettings() {
@@ -2096,6 +2178,16 @@
 
     dom.chartButton.addEventListener('click', chartCourse);
     dom.beginButton.addEventListener('click', onBeginButton);
+    dom.minimizeButton.addEventListener('click', Console.minimize);
+    dom.tabOpen.addEventListener('click', () => {
+      Console.open();
+      dom.input.focus({preventScroll: true});
+    });
+    dom.tabLaunch.addEventListener('click', () => {
+      Console.open({remember: false});
+      beginWalk();
+      dom.beginButton.focus({preventScroll: true});   // it is Abort by now
+    });
     dom.routePrev.addEventListener('click', () => cycleRoute(-1));
     dom.routeNext.addEventListener('click', () => cycleRoute(1));
 
@@ -2226,7 +2318,8 @@
   function positionToast() {
     const toast = dom.root?.querySelector('.wikinaut-toast');
     if (!toast) return;
-    const panelTop = dom.panel ? dom.panel.getBoundingClientRect().top : window.innerHeight - 120;
+    const host = dom.tab?.hidden === false ? dom.tab : dom.panel;
+    const panelTop = host ? host.getBoundingClientRect().top : window.innerHeight - 120;
     toast.style.bottom = `${Math.max(16, Math.round(window.innerHeight - panelTop + 10))}px`;
   }
 
@@ -2568,6 +2661,84 @@
     StarMap.render(route,
       {currentIndex, animate, alternates: alternateRoutes(), lane: runtime.routeIndex});
   }
+
+  // ─── Minimized console ───────────────────────────────────────────────────────
+  // The console can be tucked into a small tab at the bottom of the window. The choice is the
+  // player's and is remembered across pages, tabs and sessions, separately from Settings (so
+  // "Reset speed & color" leaves it alone). A flight needs the console, so it opens for one without
+  // touching that choice, and stays open on the page where the flight ended: an abort or a stall
+  // leaves a message to read and a Launch key to press.
+  const Console = {
+    _minimized: false,
+    _held: false,      // open for a flight, whatever the player's choice is
+
+    load() {
+      try {
+        const stored = typeof GM_getValue === 'function'
+          ? GM_getValue(CONFIG.minimizedKey, '')
+          : localStorage.getItem(CONFIG.minimizedKey);
+        Console._minimized = stored === '1';
+      } catch {
+        Console._minimized = false;
+      }
+    },
+
+    _remember(minimized) {
+      Console._minimized = minimized;
+      try {
+        if (typeof GM_setValue === 'function') GM_setValue(CONFIG.minimizedKey, minimized ? '1' : '');
+        else localStorage.setItem(CONFIG.minimizedKey, minimized ? '1' : '');
+      } catch {}
+    },
+
+    minimize() {
+      if (inFlight()) return;
+      Console._held = false;
+      Console._remember(true);
+      closeSettings();
+      closeSuggestions();
+      Console.sync();
+      dom.tabOpen.focus({preventScroll: true});
+    },
+
+    // remember: false opens it for now only, leaving the player's choice as it was.
+    open({remember = true} = {}) {
+      if (remember) Console._remember(false);
+      else Console._held = true;
+      Console.sync();
+    },
+
+    // The flight is over and its message has been read: back to the player's choice.
+    release() {
+      Console._held = false;
+      Console.sync();
+    },
+
+    // Show whichever of the console and the tab should be up. Runs on every phase change, so the
+    // tab's course and Launch key follow the phase machine.
+    sync() {
+      if (!dom.tab) return;
+      if (inFlight()) Console._held = true;
+      const tucked = Console._minimized && !Console._held;
+      dom.panel.dataset.minimized = String(tucked);
+      dom.tab.hidden = !tucked;
+      dom.minimizeButton.disabled = inFlight();
+      positionToast();
+      if (!tucked) return;
+
+      const route = runtime.route;
+      const ready = Phase.is(PHASES.COURSE_READY) && route?.length > 1;
+      dom.tabLaunch.hidden = !ready;
+      dom.tabCourse.textContent = ready ? route[route.length - 1] : 'Wikinaut';
+      dom.tabCourse.dataset.course = String(Boolean(ready));
+      dom.tabJumps.textContent = '';
+      if (ready) {
+        const here = Titles.indexInRoute(route, Titles.currentPageTitle());
+        dom.tabJumps.textContent =
+          here > 0 ? `${jumpCount(route.slice(here))} left` : jumpCount(route);
+      }
+    },
+  };
 
   // ─── StarMap — the celestial atlas plate ─────────────────────────────────────
   // Renders the plotted course as an atlas chart across the whole plate. The course is a dotted
@@ -4405,6 +4576,7 @@
         runtime.selectedPage = null;
       }
       updateChartGate();
+      Console.release();
     },
 
     // ─── Abort ──────────────────────────────────────────────────────────────────
@@ -5714,9 +5886,12 @@
 
   function init() {
     Settings.load();
+    Console.load();
     injectStyles();
     createRoot();
     JumpCover.dropAbort();
+    // A flight resuming here holds the console open from the first paint.
+    if (Storage.load()?.active) Console.open({remember: false});
     reserveScrollRoom();
     StarMap.observe();
     Phase.set(PHASES.IDLE);

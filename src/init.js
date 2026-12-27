@@ -2,9 +2,12 @@
 
   function init() {
     Settings.load();
+    Console.load();
     injectStyles();
     createRoot();
     JumpCover.dropAbort();
+    // A flight resuming here holds the console open from the first paint.
+    if (Storage.load()?.active) Console.open({remember: false});
     reserveScrollRoom();
     StarMap.observe();
     Phase.set(PHASES.IDLE);

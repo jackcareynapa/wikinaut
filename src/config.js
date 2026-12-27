@@ -26,6 +26,7 @@
     backendUrlKey: 'wikinaut:backendUrl',
     routeStorageKey: 'wikinautState:v1',
     settingsStorageKey: 'wikinautSettings:v1',
+    minimizedKey: 'wikinaut:consoleMinimized',
     routesCacheKey: 'wikinaut:routes:v2',
     aliasCacheKey: 'wikinaut:aliases:v1',
     routesCacheTtlMs: 15 * 60 * 1000,  // charted routes go stale gracefully — the graph is a

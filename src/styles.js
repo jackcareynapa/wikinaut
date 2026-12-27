@@ -65,7 +65,7 @@
       z-index: 2147483000;
       width: min(960px, calc(100vw - 28px));
       display: grid;
-      grid-template-columns: 1fr auto auto auto;
+      grid-template-columns: 1fr auto auto auto auto;
       align-items: center;
       gap: 10px 12px;
       padding: 13px 18px;
@@ -286,6 +286,13 @@
       color: var(--wn-accent-glow);
       margin-bottom: 6px;
     }
+    /* In flight the readout keeps to one line: a wrapped one made the console taller, which slid the
+       live Abort key out from under the pointer. */
+    #wikinaut-panel:is([data-phase="countdown"], [data-phase="launching"], [data-phase="flying"]) #wikinaut-status {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
     /* Faults switch the readout to the signal color — nothing else on the console is red. */
     #wikinaut-status[data-error="true"] { color: var(--wn-signal); }
     #wikinaut-status[data-error="true"]::before { content: '⚠ '; }
@@ -442,6 +449,8 @@
     /* Atlas imprint line — the plate's publication cartouche. */
     #wikinaut-freshness {
       margin-top: 5px;
+      min-height: 14px;   /* the date loads late; it must not push the Abort key up */
+      line-height: 14px;
       font-family: ${TYPE.label};
       font-size: 9.5px;
       font-weight: 600;
@@ -625,6 +634,56 @@
       /* Same expanding-ring curve as a touchdown burst — element size sets the reach. */
       animation: wikinaut-landing-burst 640ms cubic-bezier(.2,.7,.3,1) forwards;
     }
+
+    /* ── Minimized tab ─────────────────────────────────────────────────── */
+
+    #wikinaut-panel[data-minimized="true"] { display: none; }
+    /* Lined up with the console's right edge, which also keeps it off Wikipedia's own button in
+       the bottom right corner. */
+    #wikinaut-tab {
+      position: fixed;
+      right: max(14px, calc((100% - 960px) / 2));
+      bottom: 0;
+      z-index: 2147483000;
+      display: flex;
+      max-width: calc(100vw - 28px);
+      overflow: hidden;
+      background: linear-gradient(180deg, #181E31 0%, #10141F 100%);
+      border: 1px solid rgba(0,0,0,0.65);
+      border-bottom: none;
+      border-radius: 6px 6px 0 0;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 4px 18px rgba(0,0,0,0.4);
+    }
+    #wikinaut-tab[hidden], #wikinaut-tab [hidden] { display: none; }
+    #wikinaut-tab button {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      height: 40px;
+      min-width: 0;
+      padding: 0 14px;
+      border: none;
+      background: transparent;
+      color: var(--wn-parchment);
+      font: 600 13px ${TYPE.label};
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background 120ms;
+    }
+    #wikinaut-tab button:hover { background: rgba(var(--wn-accent-rgb),0.12); }
+    #wikinaut-tab button:focus-visible { outline: 2px solid var(--wn-accent-glow); outline-offset: -3px; }
+    #wikinaut-tab svg { flex: none; fill: var(--wn-accent); }
+    #wikinaut-tab-course { overflow: hidden; text-overflow: ellipsis; }
+    #wikinaut-tab-course[data-course="true"] { font: italic 15px ${TYPE.chart}; }
+    #wikinaut-tab-jumps { flex: none; color: var(--wn-dim-white); font-weight: 500; }
+    #wikinaut-tab-jumps:empty { display: none; }
+    #wikinaut-tab #wikinaut-tab-launch {
+      flex: none;
+      background: linear-gradient(180deg, var(--wn-accent-glow) 0%, var(--wn-accent) 60%, var(--wn-accent-deep) 100%);
+      color: var(--wn-ink);
+    }
+    #wikinaut-tab #wikinaut-tab-launch:hover { background: var(--wn-accent-glow); }
+    #wikinaut-tab #wikinaut-tab-launch:focus-visible { outline-color: var(--wn-ink); }
 
     /* ── Settings drawer ───────────────────────────────────────────────── */
 
@@ -980,6 +1039,10 @@
        the plate's paint and on each OTHER child, never an opacity on the panel, which would take
        the key with it. */
     #wikinaut-panel > * { transition: opacity 220ms ease; }
+    /* That rule outranks .wikinaut-button, so the keys' own easing has to be restated with it. */
+    #wikinaut-panel > .wikinaut-button {
+      transition: opacity 220ms ease, box-shadow 120ms, background 120ms, color 120ms, transform 80ms;
+    }
     #wikinaut-panel[data-jumping="true"] {
       pointer-events: none;
       z-index: 2147483647;   /* over the hyperspace field, so the flash can't bury the key */
@@ -1089,7 +1152,7 @@
     /* ── Responsive ────────────────────────────────────────────────────── */
 
     @media (max-width: 640px) {
-      #wikinaut-panel { grid-template-columns: 1fr auto auto; gap: 8px; padding: 10px 12px; }
+      #wikinaut-panel { grid-template-columns: 1fr auto auto auto; gap: 8px; padding: 10px 12px; }
       .wikinaut-field { grid-column: 1 / -1; }
       .wikinaut-button:not(.icon) { padding-left: 9px; padding-right: 9px; }
       #wikinaut-settings-section { grid-template-columns: auto 1fr; }

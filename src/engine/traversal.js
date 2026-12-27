@@ -590,6 +590,7 @@
         runtime.selectedPage = null;
       }
       updateChartGate();
+      Console.release();
     },
 
     // ─── Abort ──────────────────────────────────────────────────────────────────

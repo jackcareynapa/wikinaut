@@ -71,6 +71,7 @@
         dom.panel.dataset.flying = next === PHASES.FLYING ? 'true' : 'false';
       }
       syncFlightControls(prev);
+      Console.sync();
     },
     is(...names) {
       return names.includes(runtime.phase);

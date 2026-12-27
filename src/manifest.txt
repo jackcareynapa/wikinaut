@@ -26,6 +26,7 @@ ui/panel.js
 ui/status.js
 ui/autocomplete.js
 ui/flow.js
+ui/minimize.js
 fx/star-map.js
 
 engine/launch.js
