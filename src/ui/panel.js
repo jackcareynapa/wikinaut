@@ -219,8 +219,8 @@
     });
     dom.tabLaunch.addEventListener('click', () => {
       Console.open({remember: false});
+      dom.beginButton.focus({preventScroll: true});
       beginWalk();
-      dom.beginButton.focus({preventScroll: true});   // it is Abort by now
     });
     dom.routePrev.addEventListener('click', () => cycleRoute(-1));
     dom.routeNext.addEventListener('click', () => cycleRoute(1));

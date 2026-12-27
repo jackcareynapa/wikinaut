@@ -2230,8 +2230,8 @@
     });
     dom.tabLaunch.addEventListener('click', () => {
       Console.open({remember: false});
+      dom.beginButton.focus({preventScroll: true});
       beginWalk();
-      dom.beginButton.focus({preventScroll: true});   // it is Abort by now
     });
     dom.routePrev.addEventListener('click', () => cycleRoute(-1));
     dom.routeNext.addEventListener('click', () => cycleRoute(1));
@@ -3251,6 +3251,7 @@
     runtime.navigating = false;
     if (currentIndex === 0) FlightClock.reset();   // from the top; partway along, the time carries on
     Storage.saveRoute(route, {active: true, currentIndex});
+    const keyFocused = document.activeElement === dom.beginButton;
     dom.beginButton.disabled = true;
 
     // Scan for the first hop's link DURING the countdown (it is ~2.5s of otherwise idle time),
@@ -3283,6 +3284,8 @@
     const reduce = prefersReducedMotion();
     try {
       Phase.set(PHASES.COUNTDOWN);
+      // Disabling the key dropped its focus. It is Abort now, so a second Enter must reach it.
+      if (keyFocused) dom.beginButton.focus({preventScroll: true});
       await LaunchSequence.arm(reduce);
       Traversal.checkpoint();
       await LaunchSequence.countdown(reduce, (n) => {
