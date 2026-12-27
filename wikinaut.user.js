@@ -55,7 +55,7 @@
     backendUrlKey: 'wikinaut:backendUrl',
     routeStorageKey: 'wikinautState:v1',
     settingsStorageKey: 'wikinautSettings:v1',
-    routesCacheKey: 'wikinaut:routes:v1',
+    routesCacheKey: 'wikinaut:routes:v2',
     aliasCacheKey: 'wikinaut:aliases:v1',
     routesCacheTtlMs: 15 * 60 * 1000,  // charted routes go stale gracefully — the graph is a
                                        // monthly dump, but a short TTL keeps re-charts honest
@@ -90,8 +90,8 @@
     jumpDurationMs: 700,  // every warp CSS animation interpolates this, so all FX rescale together
     autocompleteLimit: 6,
     autocompleteDebounceMs: 180,
-    maxRoutes: 6,           // backend returns ALL equally-short paths; cap what the star map
-                            // renders/cycles so the chart stays legible
+    maxRoutes: 6,           // the backend sends at most 6 varied routes, but an older self-hosted
+                            // one sends every path, so cap what the star map draws here too
     routeSketchMs: 900,
     trailFadeMs: 1100,
     panelReservePx: 120,
@@ -1356,6 +1356,7 @@
     route: null,        // the SELECTED route — every flight consumer reads only this
     routes: null,       // all equally-short routes from the last chart (≤ CONFIG.maxRoutes)
     routeIndex: 0,      // which of `routes` is selected
+    routesTotal: 0,     // how many equally short routes exist, charted or not
     selectedPage: null,
     figureAngle: 0,
     isWalking: false,
@@ -2489,24 +2490,22 @@
     dom.beginButton.disabled = true;
 
     try {
-      const routes = await Routing.fetchRoutes(sourceTitle, targetTitle);
+      const {routes, total} = await Routing.fetchRoutes(sourceTitle, targetTitle);
       const route = routes[0];
       runtime.routes = routes;
+      runtime.routesTotal = total;
       runtime.routeIndex = 0;
       runtime.route = route;
       Storage.saveRoute(route, {routes, routeIndex: 0});
       renderRoute(route, 0, 1, alternateRoutes(), runtime.routeIndex);
       updateRouteCycle();
-      const hops = route.length - 1;
-      const routeNote =
-        routes.length > 1 ? ` ${routes.length} equally short routes charted.` : '';
-      setStatus(
-        `Course locked — ${hops} ${hops === 1 ? 'jump' : 'jumps'}.${routeNote} Ready to launch.`);
+      setStatus(courseStatus('Course locked', route, routes, total));
       dom.beginButton.disabled = route.length < 2;
       Phase.set(route.length < 2 ? PHASES.IDLE : PHASES.COURSE_READY);
     } catch (error) {
       runtime.route = null;
       runtime.routes = null;
+      runtime.routesTotal = 0;
       runtime.routeIndex = 0;
       Storage.clear();
       dom.beginButton.disabled = true;
@@ -2518,6 +2517,21 @@
     } finally {
       setBusy(false);
     }
+  }
+
+  // "Course locked: 3 jumps. Showing 6 of 214 equally short routes."
+  function courseStatus(lead, route, routes, total) {
+    const n = routes?.length || 0;
+    let note = 'Ready to launch.';
+    if (total > n && n > 1) note = `Showing ${n} of ${total.toLocaleString('en-US')} equally short routes.`;
+    else if (n > 1) note = `${n} equally short routes.`;
+    return `${lead}: ${jumpCount(route)}. ${note}`;
+  }
+
+  // "1 jump", "3 jumps"
+  function jumpCount(route) {
+    const hops = route.length - 1;
+    return `${hops} ${hops === 1 ? 'jump' : 'jumps'}`;
   }
 
   // Phase.set calls this on every transition. In flight the destination input is read-only,
@@ -2559,7 +2573,7 @@
   }
 
   // Route pager: visible only when the last chart produced several equally-short routes
-  // (CSS additionally gates it to the course-ready phase). Label reads "Route k/N".
+  // (CSS additionally gates it to the course-ready phase). Label reads "Route k of N".
   function updateRouteCycle() {
     if (!dom.routePager) return;
     const n = runtime.routes?.length || 0;
@@ -2567,7 +2581,7 @@
     // console is course-ready again, but the other routes needn't pass through this page.
     const midCourse = Titles.indexInRoute(runtime.route || [], Titles.currentPageTitle()) > 0;
     dom.routePager.hidden = n < 2 || midCourse;
-    if (n >= 2) dom.routeLabel.textContent = `Route ${runtime.routeIndex + 1}/${n}`;
+    if (n >= 2) dom.routeLabel.textContent = `Route ${runtime.routeIndex + 1} of ${n}`;
   }
 
   // Step to the previous/next equally-short route (wraps around): swaps the selection,
@@ -2996,9 +3010,10 @@
   // ─── Routing ─────────────────────────────────────────────────────────────────
 
   const Routing = {
-    // The backend returns ALL equally-short paths for a query (that's what powers the
-    // route-selection feature — no extra backend work). Map every one to a title route,
-    // de-dupe, and cap at CONFIG.maxRoutes for star-map legibility.
+    // The backend returns up to 6 varied equally short paths plus `pathsCount`, how many exist in
+    // all. Map each to a title route, de-dupe, and cap at CONFIG.maxRoutes. A backend from before
+    // pathsCount returns every path instead, so there the number received IS the total.
+    // Resolves to {routes, total}.
     // Successful charts are cached in sessionStorage (short TTL) so re-charting the same
     // pair — retries, backtracking, route-pager exploration across reloads — is instant.
     async fetchRoutes(sourceTitle, targetTitle) {
@@ -3006,7 +3021,7 @@
         `${Titles.canonical(sourceTitle)}${Titles.canonical(targetTitle)}`;
       const cached =
         SessionCache.get(CONFIG.routesCacheKey, cacheId, CONFIG.routesCacheTtlMs);
-      if (cached) return cached.map((route) => [...route]);
+      if (cached) return cached;
 
       let data;
       try {
@@ -3054,8 +3069,12 @@
           {code: 'wn/route-none'});
       }
 
-      SessionCache.put(CONFIG.routesCacheKey, cacheId, routes, CONFIG.routesCacheMax);
-      return routes;
+      const total = Number.isInteger(data.pathsCount) && data.pathsCount >= routes.length
+        ? data.pathsCount
+        : data.paths.length;
+      const charted = {routes, total};
+      SessionCache.put(CONFIG.routesCacheKey, cacheId, charted, CONFIG.routesCacheMax);
+      return charted;
     },
 
     // Backend-supplied messages (page-not-found, bad-request, MediaWiki-style errors — anything
@@ -3251,6 +3270,7 @@
         targetTitle: route[route.length - 1] ?? '',
         routes: runtime.routes ?? undefined,
         routeIndex: runtime.routeIndex ?? 0,
+        routesTotal: runtime.routesTotal || undefined,
         ...extras,
       });
     },
@@ -4362,9 +4382,8 @@
     async arrive(route) {
       Storage.clear();
       renderRoute(route, route.length - 1, -1, alternateRoutes(), runtime.routeIndex);
-      const hops = route.length - 1;
       setStatus(
-        `Arrived at ${route[route.length - 1]} in ${hops} ${hops === 1 ? 'jump' : 'jumps'}. ` +
+        `Arrived at ${route[route.length - 1]} in ${jumpCount(route)}. ` +
           'Set a new destination to fly again.');
       Phase.set(PHASES.ARRIVED);
       // Victory flourish where the ship dropped out of warp, then it departs (fades out) —
@@ -5727,6 +5746,7 @@
       if (Array.isArray(state.routes) && state.routes.length > 1) {
         runtime.routes = state.routes;
         runtime.routeIndex = Number.isInteger(state.routeIndex) ? state.routeIndex : 0;
+        runtime.routesTotal = Number.isInteger(state.routesTotal) ? state.routesTotal : 0;
       }
       dom.input.value = state.targetTitle || state.route[state.route.length - 1] || '';
       // A saved course counts as a locked destination so Chart stays usable on reload.
@@ -5746,7 +5766,11 @@
           Traversal.resume();
         }));
       } else {
-        setStatus('Saved course ready. Press Launch when ready.');
+        // The route choice belongs to the course's first page; partway along, say only that
+        // the course is held.
+        setStatus(state.currentIndex > 0
+          ? 'Saved course ready. Press Launch when ready.'
+          : courseStatus('Course locked', state.route, runtime.routes, runtime.routesTotal));
         dom.beginButton.disabled = state.route.length < 2;
         if (state.route.length >= 2) Phase.set(PHASES.COURSE_READY);
       }

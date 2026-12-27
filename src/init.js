@@ -31,6 +31,7 @@
       if (Array.isArray(state.routes) && state.routes.length > 1) {
         runtime.routes = state.routes;
         runtime.routeIndex = Number.isInteger(state.routeIndex) ? state.routeIndex : 0;
+        runtime.routesTotal = Number.isInteger(state.routesTotal) ? state.routesTotal : 0;
       }
       dom.input.value = state.targetTitle || state.route[state.route.length - 1] || '';
       // A saved course counts as a locked destination so Chart stays usable on reload.
@@ -50,7 +51,11 @@
           Traversal.resume();
         }));
       } else {
-        setStatus('Saved course ready. Press Launch when ready.');
+        // The route choice belongs to the course's first page; partway along, say only that
+        // the course is held.
+        setStatus(state.currentIndex > 0
+          ? 'Saved course ready. Press Launch when ready.'
+          : courseStatus('Course locked', state.route, runtime.routes, runtime.routesTotal));
         dom.beginButton.disabled = state.route.length < 2;
         if (state.route.length >= 2) Phase.set(PHASES.COURSE_READY);
       }

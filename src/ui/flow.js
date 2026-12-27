@@ -29,24 +29,22 @@
     dom.beginButton.disabled = true;
 
     try {
-      const routes = await Routing.fetchRoutes(sourceTitle, targetTitle);
+      const {routes, total} = await Routing.fetchRoutes(sourceTitle, targetTitle);
       const route = routes[0];
       runtime.routes = routes;
+      runtime.routesTotal = total;
       runtime.routeIndex = 0;
       runtime.route = route;
       Storage.saveRoute(route, {routes, routeIndex: 0});
       renderRoute(route, 0, 1, alternateRoutes(), runtime.routeIndex);
       updateRouteCycle();
-      const hops = route.length - 1;
-      const routeNote =
-        routes.length > 1 ? ` ${routes.length} equally short routes charted.` : '';
-      setStatus(
-        `Course locked — ${hops} ${hops === 1 ? 'jump' : 'jumps'}.${routeNote} Ready to launch.`);
+      setStatus(courseStatus('Course locked', route, routes, total));
       dom.beginButton.disabled = route.length < 2;
       Phase.set(route.length < 2 ? PHASES.IDLE : PHASES.COURSE_READY);
     } catch (error) {
       runtime.route = null;
       runtime.routes = null;
+      runtime.routesTotal = 0;
       runtime.routeIndex = 0;
       Storage.clear();
       dom.beginButton.disabled = true;
@@ -58,6 +56,21 @@
     } finally {
       setBusy(false);
     }
+  }
+
+  // "Course locked: 3 jumps. Showing 6 of 214 equally short routes."
+  function courseStatus(lead, route, routes, total) {
+    const n = routes?.length || 0;
+    let note = 'Ready to launch.';
+    if (total > n && n > 1) note = `Showing ${n} of ${total.toLocaleString('en-US')} equally short routes.`;
+    else if (n > 1) note = `${n} equally short routes.`;
+    return `${lead}: ${jumpCount(route)}. ${note}`;
+  }
+
+  // "1 jump", "3 jumps"
+  function jumpCount(route) {
+    const hops = route.length - 1;
+    return `${hops} ${hops === 1 ? 'jump' : 'jumps'}`;
   }
 
   // Phase.set calls this on every transition. In flight the destination input is read-only,
@@ -99,7 +112,7 @@
   }
 
   // Route pager: visible only when the last chart produced several equally-short routes
-  // (CSS additionally gates it to the course-ready phase). Label reads "Route k/N".
+  // (CSS additionally gates it to the course-ready phase). Label reads "Route k of N".
   function updateRouteCycle() {
     if (!dom.routePager) return;
     const n = runtime.routes?.length || 0;
@@ -107,7 +120,7 @@
     // console is course-ready again, but the other routes needn't pass through this page.
     const midCourse = Titles.indexInRoute(runtime.route || [], Titles.currentPageTitle()) > 0;
     dom.routePager.hidden = n < 2 || midCourse;
-    if (n >= 2) dom.routeLabel.textContent = `Route ${runtime.routeIndex + 1}/${n}`;
+    if (n >= 2) dom.routeLabel.textContent = `Route ${runtime.routeIndex + 1} of ${n}`;
   }
 
   // Step to the previous/next equally-short route (wraps around): swaps the selection,

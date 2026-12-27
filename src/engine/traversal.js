@@ -564,9 +564,8 @@
     async arrive(route) {
       Storage.clear();
       renderRoute(route, route.length - 1, -1, alternateRoutes(), runtime.routeIndex);
-      const hops = route.length - 1;
       setStatus(
-        `Arrived at ${route[route.length - 1]} in ${hops} ${hops === 1 ? 'jump' : 'jumps'}. ` +
+        `Arrived at ${route[route.length - 1]} in ${jumpCount(route)}. ` +
           'Set a new destination to fly again.');
       Phase.set(PHASES.ARRIVED);
       // Victory flourish where the ship dropped out of warp, then it departs (fades out) —

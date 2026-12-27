@@ -6,6 +6,7 @@
     route: null,        // the SELECTED route — every flight consumer reads only this
     routes: null,       // all equally-short routes from the last chart (≤ CONFIG.maxRoutes)
     routeIndex: 0,      // which of `routes` is selected
+    routesTotal: 0,     // how many equally short routes exist, charted or not
     selectedPage: null,
     figureAngle: 0,
     isWalking: false,
