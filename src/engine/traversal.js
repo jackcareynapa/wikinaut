@@ -578,16 +578,12 @@
       const vy = runtime.figurePosition.y + CONFIG.figureSize / 2;
       LinkFx.landingBurst(vx, vy);   // celebratory shock-rings at the destination
       Trail.burst(vx, vy, 26);       // and a shower of sparks
-      const here = () => Phase.is(PHASES.ARRIVED);
-      if (prefersReducedMotion()) {
-        await sleep(beat(600));
-        Figure.hide();
-      } else {
-        await Finale.play(here);
-      }
-      // The console is usable during the finale. If the player has already typed or charted
-      // something new, this flight has nothing more to say.
-      if (!here()) return;
+      // The console is usable during the finale. If the player types or charts something new, the
+      // ship leaves at once and this flight has nothing more to say. The phase alone can't tell:
+      // charting the page they are on sets ARRIVED again.
+      const here = () => Phase.is(PHASES.ARRIVED) && runtime.route === route;
+      const finished = await (prefersReducedMotion() ? Finale.rest(here) : Finale.play(here));
+      if (!finished || !here()) return;
 
       Phase.set(PHASES.IDLE);
       // The destination is reached: clear it so the console reads as ready for the next

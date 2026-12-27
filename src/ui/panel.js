@@ -291,6 +291,9 @@
     // stop, so end the flight here and hold the course.
     window.addEventListener('pageshow', (event) => {
       if (!event.persisted || !inFlight()) return;
+      // This page's own clock has been running since it was left, across pages the player may have
+      // sat and read. The saved one is right, or gone if the flight finished: then no time is shown.
+      runtime.flight = FlightClock.stopped(Storage.load()?.flight ?? null);
       runtime.navigating = true;
       Traversal.abort();
     });

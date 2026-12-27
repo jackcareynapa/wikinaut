@@ -2302,6 +2302,9 @@
     // stop, so end the flight here and hold the course.
     window.addEventListener('pageshow', (event) => {
       if (!event.persisted || !inFlight()) return;
+      // This page's own clock has been running since it was left, across pages the player may have
+      // sat and read. The saved one is right, or gone if the flight finished: then no time is shown.
+      runtime.flight = FlightClock.stopped(Storage.load()?.flight ?? null);
       runtime.navigating = true;
       Traversal.abort();
     });
@@ -2776,13 +2779,15 @@
       if (!tucked) return;
 
       const route = runtime.route;
-      const ready = Phase.is(PHASES.COURSE_READY) && route?.length > 1;
+      // A saved course is offered only where it can be flown from. Launching it from an unrelated
+      // article would discard it.
+      const here = route?.length > 1 ? Titles.indexInRoute(route, Titles.currentPageTitle()) : -1;
+      const ready = Phase.is(PHASES.COURSE_READY) && here !== -1 && here < route.length - 1;
       dom.tabLaunch.hidden = !ready;
       dom.tabCourse.textContent = ready ? route[route.length - 1] : 'Wikinaut';
       dom.tabCourse.dataset.course = String(Boolean(ready));
       dom.tabJumps.textContent = '';
       if (ready) {
-        const here = Titles.indexInRoute(route, Titles.currentPageTitle());
         dom.tabJumps.textContent =
           here > 0 ? `${jumpCount(route.slice(here))} left` : jumpCount(route);
       }
@@ -4132,8 +4137,9 @@
     LOOP_MS: 1500,
     EXIT_MS: 600,
 
-    // Resolves true once the ship has left, or false as soon as keepGoing() says to stop (the
-    // player has moved on to another course). Either way the ship is hidden.
+    // Resolves true once the ship has left, or false on the first frame keepGoing() says to stop
+    // (the player has moved on to another course). Either way the ship is hidden by then, and never
+    // later: the player may already be launching it again.
     async play(keepGoing) {
       const half = CONFIG.figureSize / 2;
       const start = {x: runtime.figurePosition.x + half, y: runtime.figurePosition.y + half};
@@ -4141,19 +4147,34 @@
       const loopMs = beat(Finale.LOOP_MS);
       const exitMs = beat(Finale.EXIT_MS);
 
-      let stopped = false;
-      await animate(loopMs + exitMs, (progress, now) => {
-        if (stopped || !keepGoing()) {
-          stopped = true;
-          return;
-        }
+      return Finale._while(keepGoing, loopMs + exitMs, (progress, now) => {
         const elapsed = progress * (loopMs + exitMs);
         const {x, y, heading} = path.at(elapsed / loopMs, (elapsed - loopMs) / exitMs, exitMs / loopMs);
         Figure.place(x - half, y - half, (heading * 180) / Math.PI);
         Trail.addPoint(x - half, y - half, now);
       });
-      Figure.hide();
-      return !stopped;
+    },
+
+    // Reduced motion: the ship just rests where it arrived for a moment. Resolves as play() does.
+    rest(keepGoing) {
+      return Finale._while(keepGoing, beat(600), () => {});
+    },
+
+    // A tween that ends the moment keepGoing() turns false. Throwing is how a frame ends one early.
+    async _while(keepGoing, duration, onFrame) {
+      const stopped = new Error('finale stopped');
+      try {
+        await animate(duration, (progress, now) => {
+          if (!keepGoing()) throw stopped;
+          onFrame(progress, now);
+        });
+        return true;
+      } catch (error) {
+        if (error !== stopped) throw error;
+        return false;
+      } finally {
+        Figure.hide();
+      }
     },
 
     // The loop turns toward whichever side has room, as wide as the window allows, and runs on past
@@ -4798,16 +4819,12 @@
       const vy = runtime.figurePosition.y + CONFIG.figureSize / 2;
       LinkFx.landingBurst(vx, vy);   // celebratory shock-rings at the destination
       Trail.burst(vx, vy, 26);       // and a shower of sparks
-      const here = () => Phase.is(PHASES.ARRIVED);
-      if (prefersReducedMotion()) {
-        await sleep(beat(600));
-        Figure.hide();
-      } else {
-        await Finale.play(here);
-      }
-      // The console is usable during the finale. If the player has already typed or charted
-      // something new, this flight has nothing more to say.
-      if (!here()) return;
+      // The console is usable during the finale. If the player types or charts something new, the
+      // ship leaves at once and this flight has nothing more to say. The phase alone can't tell:
+      // charting the page they are on sets ARRIVED again.
+      const here = () => Phase.is(PHASES.ARRIVED) && runtime.route === route;
+      const finished = await (prefersReducedMotion() ? Finale.rest(here) : Finale.play(here));
+      if (!finished || !here()) return;
 
       Phase.set(PHASES.IDLE);
       // The destination is reached: clear it so the console reads as ready for the next

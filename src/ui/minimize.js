@@ -63,13 +63,15 @@
       if (!tucked) return;
 
       const route = runtime.route;
-      const ready = Phase.is(PHASES.COURSE_READY) && route?.length > 1;
+      // A saved course is offered only where it can be flown from. Launching it from an unrelated
+      // article would discard it.
+      const here = route?.length > 1 ? Titles.indexInRoute(route, Titles.currentPageTitle()) : -1;
+      const ready = Phase.is(PHASES.COURSE_READY) && here !== -1 && here < route.length - 1;
       dom.tabLaunch.hidden = !ready;
       dom.tabCourse.textContent = ready ? route[route.length - 1] : 'Wikinaut';
       dom.tabCourse.dataset.course = String(Boolean(ready));
       dom.tabJumps.textContent = '';
       if (ready) {
-        const here = Titles.indexInRoute(route, Titles.currentPageTitle());
         dom.tabJumps.textContent =
           here > 0 ? `${jumpCount(route.slice(here))} left` : jumpCount(route);
       }

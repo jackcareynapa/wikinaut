@@ -6,8 +6,9 @@
     LOOP_MS: 1500,
     EXIT_MS: 600,
 
-    // Resolves true once the ship has left, or false as soon as keepGoing() says to stop (the
-    // player has moved on to another course). Either way the ship is hidden.
+    // Resolves true once the ship has left, or false on the first frame keepGoing() says to stop
+    // (the player has moved on to another course). Either way the ship is hidden by then, and never
+    // later: the player may already be launching it again.
     async play(keepGoing) {
       const half = CONFIG.figureSize / 2;
       const start = {x: runtime.figurePosition.x + half, y: runtime.figurePosition.y + half};
@@ -15,19 +16,34 @@
       const loopMs = beat(Finale.LOOP_MS);
       const exitMs = beat(Finale.EXIT_MS);
 
-      let stopped = false;
-      await animate(loopMs + exitMs, (progress, now) => {
-        if (stopped || !keepGoing()) {
-          stopped = true;
-          return;
-        }
+      return Finale._while(keepGoing, loopMs + exitMs, (progress, now) => {
         const elapsed = progress * (loopMs + exitMs);
         const {x, y, heading} = path.at(elapsed / loopMs, (elapsed - loopMs) / exitMs, exitMs / loopMs);
         Figure.place(x - half, y - half, (heading * 180) / Math.PI);
         Trail.addPoint(x - half, y - half, now);
       });
-      Figure.hide();
-      return !stopped;
+    },
+
+    // Reduced motion: the ship just rests where it arrived for a moment. Resolves as play() does.
+    rest(keepGoing) {
+      return Finale._while(keepGoing, beat(600), () => {});
+    },
+
+    // A tween that ends the moment keepGoing() turns false. Throwing is how a frame ends one early.
+    async _while(keepGoing, duration, onFrame) {
+      const stopped = new Error('finale stopped');
+      try {
+        await animate(duration, (progress, now) => {
+          if (!keepGoing()) throw stopped;
+          onFrame(progress, now);
+        });
+        return true;
+      } catch (error) {
+        if (error !== stopped) throw error;
+        return false;
+      } finally {
+        Figure.hide();
+      }
     },
 
     // The loop turns toward whichever side has room, as wide as the window allows, and runs on past
