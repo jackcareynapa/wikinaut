@@ -465,3 +465,34 @@ def test_cached_result_is_not_aliased(client):
   first[0][0] = 999999
   second = server.database.compute_shortest_paths(source_id, target_id)
   assert second[0][0] == source_id
+
+
+# ---------------------------------------------------------------------------------------------
+# Route cap: at most 6 varied routes go out, alongside the true total.
+# ---------------------------------------------------------------------------------------------
+
+def test_paths_are_capped_and_the_true_total_reported(client, flask_app, monkeypatch):
+  from sdow import server
+
+  source_id = server.database.fetch_page('1')[0]
+  target_id = server.database.fetch_page('2')[0]
+  middles = [server.database.fetch_page(title)[0] for title in ('3', '4', '5', '6', '7', '8', '9')]
+  every_path = [[source_id, middle, target_id] for middle in middles]
+  monkeypatch.setattr(server.database, 'compute_shortest_paths', lambda *_: every_path)
+
+  body = client.post('/paths', json={'source': '1', 'target': '2'}).get_json()
+
+  assert body['pathsCount'] == 7
+  assert len(body['paths']) == 6
+  assert set(body['pages']) == {str(page_id) for path in body['paths'] for page_id in path}
+  logged = server.database.searches_conn.execute(
+      'SELECT paths_count FROM searches ORDER BY rowid DESC LIMIT 1;').fetchone()
+  assert logged[0] == 7
+
+
+def test_paths_count_for_small_and_empty_results(client):
+  two = client.post(
+      '/paths', json={'source': '15 (number)', 'target': '18 (number)'}).get_json()
+  assert two['pathsCount'] == len(two['paths']) == 2
+  none = client.post('/paths', json={'source': '14 (number)', 'target': '1'}).get_json()
+  assert none['pathsCount'] == 0

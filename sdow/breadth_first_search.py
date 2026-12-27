@@ -54,6 +54,10 @@ def breadth_first_search(source_page_id, target_page_id, database):
 
   paths = []
 
+  # The same paths as tuples, to skip duplicates: a page listed twice in a links row is recorded
+  # as a parent twice. A list scan here was quadratic, and slow for pairs with thousands of paths.
+  seen_paths = set()
+
   # The unvisited dictionaries are a mapping from page ID to a list of that page's parents' IDs.
   # None signifies that the source and target pages have no parent.
   unvisited_forward = {source_page_id: [None]}
@@ -134,8 +138,9 @@ def breadth_first_search(source_page_id, target_page_id, database):
           for path_from_target in paths_from_target:
             current_path = list(path_from_source) + [page_id] + list(reversed(path_from_target))
 
-            # TODO: This line shouldn't be required, but there are some unexpected duplicates.
-            if current_path not in paths:
+            path_key = tuple(current_path)
+            if path_key not in seen_paths:
+              seen_paths.add(path_key)
               paths.append(current_path)
 
   return paths
