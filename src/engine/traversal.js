@@ -30,8 +30,7 @@
           Storage.save({...state, currentIndex});
         }
 
-        renderRoute(state.route, currentIndex, currentIndex + 1, alternateRoutes(),
-          runtime.routeIndex);
+        renderRoute(state.route, {currentIndex, animate: state.entry ? 'leg' : 'none'});
 
         const isFinal = currentIndex >= state.route.length - 1;
         const nextTitle = isFinal ? null : state.route[currentIndex + 1];
@@ -84,6 +83,7 @@
           Traversal.checkpoint();
           await Transition.arrive(state.entry);
           Traversal.checkpoint();
+          StarMap.inkLastLeg();
           // Consume the entry once used.
           Storage.saveRoute(state.route, {active: true, currentIndex});
         }
@@ -143,6 +143,7 @@
         console.error('[Wikinaut]', error.code || 'wn/unknown', error);
         setStatus(error.message || 'The ship hit unexpected turbulence. Try again.', {isError: true});
         showToast('Something went sideways. You can try again or chart a new course.');
+        FlightClock.stop();
         Storage.saveRoute(state?.route ?? [], {
           currentIndex: Number.isInteger(state?.currentIndex) ? state.currentIndex : 0,
         });
@@ -160,6 +161,7 @@
         // abort (or a back/forward restore) still sweeps everything through _clearFlightFx.
         if (!runtime.navigating) {
           LinkFx.clearReticle();
+          StarMap.inkLastLeg();   // in case the flight ended before the ship arrived
           JumpCover.hide();   // off-course, stalled, or no entry point: never leave a page veiled
           JourneyPortal.deactivate();
           if (dom.panel) delete dom.panel.dataset.jumping;  // un-fade if a jump aborted
@@ -562,35 +564,34 @@
     },
 
     async arrive(route) {
+      const flightMs = FlightClock.elapsed();
+      const destination = route[route.length - 1];
       Storage.clear();
-      renderRoute(route, route.length - 1, -1, alternateRoutes(), runtime.routeIndex);
-      const hops = route.length - 1;
-      setStatus(
-        `Arrived at ${route[route.length - 1]} in ${hops} ${hops === 1 ? 'jump' : 'jumps'}. ` +
-          'Set a new destination to fly again.');
+      setStatus(`Arrived at ${destination} in ${jumpCount(route)}.`);
       Phase.set(PHASES.ARRIVED);
-      // Victory flourish where the ship dropped out of warp, then it departs (fades out) —
-      // the ship only exists for the duration of a flight.
+      dom.beginButton.disabled = true;
+      runtime.route = route;
+
       Figure.show();
       Figure.pose('victory');
       const vx = runtime.figurePosition.x + CONFIG.figureSize / 2;
       const vy = runtime.figurePosition.y + CONFIG.figureSize / 2;
       LinkFx.landingBurst(vx, vy);   // celebratory shock-rings at the destination
       Trail.burst(vx, vy, 26);       // and a shower of sparks
-      dom.beginButton.disabled = true;
-      runtime.route = route;
-      await sleep(prefersReducedMotion() ? beat(600) : beat(1600));
-      Figure.hide();
-      Trail.clear();
+      // The console is usable during the finale. If the player types or charts something new, the
+      // ship leaves at once and this flight has nothing more to say. The phase alone can't tell:
+      // charting the page they are on sets ARRIVED again.
+      const here = () => Phase.is(PHASES.ARRIVED) && runtime.route === route;
+      const finished = await (prefersReducedMotion() ? Finale.rest(here) : Finale.play(here));
+      if (!finished || !here()) return;
+
       Phase.set(PHASES.IDLE);
       // The destination is reached: clear it so the console reads as ready for the next
       // voyage rather than offering to chart the course just flown (focus is left alone).
-      // Only if it still names this destination: the player may already be typing the next.
-      if (Titles.same(dom.input.value.trim(), route[route.length - 1])) {
-        dom.input.value = '';
-        runtime.selectedPage = null;
-      }
+      dom.input.value = '';
+      runtime.selectedPage = null;
       updateChartGate();
+      Recap.show(route, flightMs);
     },
 
     // ─── Abort ──────────────────────────────────────────────────────────────────
@@ -609,6 +610,7 @@
       if (Array.isArray(route) && here >= route.length - 1) return;
 
       runtime.abortRequested = true;
+      FlightClock.stop();
       if (here !== -1) Storage.saveRoute(route, {active: false, currentIndex: here});
       else Storage.clear();
       Traversal._clearFlightFx();

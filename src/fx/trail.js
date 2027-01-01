@@ -1,4 +1,4 @@
-  // ─── Trail canvas (white-hot → ship color → derived-tail particle wake) ────────
+  // ─── Trail canvas (the ship's wake: one tapering ribbon, plus embers) ─────────
 
   const Trail = {
     canvas: null,
@@ -7,15 +7,13 @@
     sparks: [],
     _lastPointTime: 0,
     _dpr: 1,
-    // Draw-time caches, rebuilt only when the player's colors change (never per frame):
-    // the 48-bucket wake color ramp and the prerendered nozzle-flare sprite.
+    // Draw-time caches, rebuilt only when the player's color or the page's theme changes (never
+    // per frame): the wake's strokes, the ember color, and the prerendered nozzle-flare sprite.
     _paletteKey: '',
-    _rampBuckets: null,
+    _dark: false,
+    _strokes: null,
+    _ember: '',
     _flareSprite: null,
-    // rgba() strings per (bucket, alpha step), filled lazily and dropped with the palette: the
-    // ribbon strokes ~360 segments a frame, and formatting a fresh color string (plus toFixed)
-    // for each one was pure per-frame garbage.
-    _styles: [],
 
     init() {
       const canvas = document.createElement('canvas');
@@ -107,31 +105,43 @@
       FxLoop.add(Trail._draw, 'draw');
     },
 
-    // Rebuilds the wake color ramp (48 pre-mixed {r,g,b} buckets: white-hot core → ship
-    // color → derived tail) and the prerendered nozzle-flare sprite. All three stops come
-    // from the ONE player color via Settings.colorway(). Cheap and idempotent — _draw calls
-    // it every frame and it no-ops unless the player's color actually changed.
+    // The ribbon is LAYERS full-length strokes laid on top of each other, each reaching less far back
+    // than the one below and drawn wider, so together they taper, brighten and fade toward the
+    // tail. Every stroke is one unbroken path. The wake used to be ~360 separate segments, whose
+    // round caps overlapped into beads and which came apart at high speed and low frame rates.
+    LAYERS: 18,   // few enough to be cheap, enough that each step in width is under a pixel
+
+    // Works out those strokes, widest-reaching first, and the nozzle-flare sprite. All colors come
+    // from the ONE player color via Settings.colorway(). _draw calls this every frame; it does
+    // nothing unless the color or the page's theme changed.
+    //
+    // On a dark page the wake is light: a soft halo and a bright core, blended additively. Light
+    // can't show on a white page, so there it is ink: a dark edge under the ship's color.
     _refreshPalette() {
       const cw = Settings.colorway();
-      const key = cw.base;
-      if (key === Trail._paletteKey && Trail._rampBuckets) return;
+      const dark = pageIsDark();
+      const key = `${cw.base}${dark}`;
+      if (key === Trail._paletteKey && Trail._strokes) return;
       Trail._paletteKey = key;
+      Trail._dark = dark;
 
-      const core = hexToRgb(cw.trailCore); // hottest, at the nozzle
+      const passes = dark
+        ? [{tail: cw.trailTail, head: cw.base, alpha: 0.03, width: 18, min: 4},
+          {tail: cw.base, head: cw.trailCore, alpha: 0.075, width: 7, min: 1.5}]
+        : [{tail: cw.onLight, head: cw.onLight, alpha: 0.17, width: 11, min: 3.5},
+          {tail: cw.base, head: cw.base, alpha: 0.13, width: 6, min: 1}];
+      Trail._strokes = passes.flatMap(({tail, head, alpha, width, min}) =>
+        Array.from({length: Trail.LAYERS}, (_, i) => {
+          const near = i / Trail.LAYERS;   // 0: the whole wake … just under 1: only the nozzle end
+          return {
+            reach: 1 - near,
+            style: rgbaFromHex(mixHex(tail, head, near), alpha),
+            width: min + width * near,
+          };
+        }));
+      Trail._ember = dark ? cw.trailCore : cw.onLight;
+      const core = hexToRgb(cw.trailCore);
       const mid = hexToRgb(cw.base);
-      const tail = hexToRgb(cw.trailTail);
-      const mix = (c1, c2, t) => ({
-        r: Math.round(lerp(c1.r, c2.r, t)),
-        g: Math.round(lerp(c1.g, c2.g, t)),
-        b: Math.round(lerp(c1.b, c2.b, t)),
-      });
-      const buckets = [];
-      for (let i = 0; i < 48; i += 1) {
-        const age = i / 47;
-        buckets.push(age < 0.5 ? mix(core, mid, age / 0.5) : mix(mid, tail, (age - 0.5) / 0.5));
-      }
-      Trail._rampBuckets = buckets;
-      Trail._styles = [];
 
       // Nozzle flare, drawn once into an offscreen sprite (36×36 CSS px at device resolution)
       // instead of a createRadialGradient per frame.
@@ -149,17 +159,22 @@
       Trail._flareSprite = sprite;
     },
 
-    // Alpha is quantized to 1/200 steps, below what the additive blend can show.
-    _style(bucket, alpha) {
-      const q = Math.round(alpha * 200);
-      const key = bucket * 201 + q;
-      let style = Trail._styles[key];
-      if (style === undefined) {
-        const c = Trail._rampBuckets[bucket];
-        style = `rgba(${c.r},${c.g},${c.b},${(q / 200).toFixed(3)})`;
-        Trail._styles[key] = style;
+    // Trace the wake from the ship back to `reach` (a fraction of the fade time) as one smooth path:
+    // curves through the midpoints between samples, so a slow frame rate doesn't show as corners.
+    // The far end is interpolated to the exact age, or the tail would retreat in visible steps.
+    _trace(ctx, pts, now, reach, sx, sy) {
+      const oldest = now - CONFIG.trailFadeMs * reach;
+      let i = pts.length - 1;
+      ctx.beginPath();
+      ctx.moveTo(pts[i].x - sx, pts[i].y - sy);
+      for (i -= 1; i > 0 && pts[i].t > oldest; i -= 1) {
+        ctx.quadraticCurveTo(pts[i].x - sx, pts[i].y - sy,
+          (pts[i].x + pts[i - 1].x) / 2 - sx, (pts[i].y + pts[i - 1].y) / 2 - sy);
       }
-      return style;
+      const a = pts[i];
+      const b = pts[i + 1];
+      const t = clamp((oldest - a.t) / ((b.t - a.t) || 1), 0, 1);
+      ctx.lineTo(lerp(a.x, b.x, t) - sx, lerp(a.y, b.y, t) - sy);
     },
 
     // Runs in the shared FxLoop's DRAW phase — after every mover has had its turn, so the
@@ -198,31 +213,17 @@
         // pinned to the article while the camera moves (the canvas itself stays fixed).
         const sx = window.scrollX;
         const sy = window.scrollY;
-        // Additive blending fuses the overlapping segments into one continuous glow.
-        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalCompositeOperation = Trail._dark ? 'lighter' : 'source-over';
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
 
         if (hasRibbon) {
-          // 1) Connected, tapering ribbon — thick & white-hot at the ship, thinning and
-          //    cooling toward the tail. Drawn twice (soft underlay + bright core); segments
-          //    too faint to see (alpha < 0.02) are skipped entirely.
-          for (let pass = 0; pass < 2; pass += 1) {
-            const alphaScale = pass === 0 ? 0.16 : 0.5;
-            const widthBoost = pass === 0 ? 2.4 : 1;
-            for (let i = 1; i < pts.length; i += 1) {
-              const b = pts[i];
-              const age = (now - b.t) / fadeMs;
-              const e = 1 - age;
-              const alpha = e * e * alphaScale;
-              if (alpha < 0.02) continue;
-              ctx.lineWidth = (1 + e * e * 8) * widthBoost;
-              ctx.strokeStyle = Trail._style(Math.min(47, Math.max(0, Math.round(age * 47))), alpha);
-              ctx.beginPath();
-              ctx.moveTo(pts[i - 1].x - sx, pts[i - 1].y - sy);
-              ctx.lineTo(b.x - sx, b.y - sy);
-              ctx.stroke();
-            }
+          // 1) The ribbon.
+          for (const {reach, style, width} of Trail._strokes) {
+            Trail._trace(ctx, pts, now, reach, sx, sy);
+            ctx.lineWidth = width;
+            ctx.strokeStyle = style;
+            ctx.stroke();
           }
 
           // 2) Bright nozzle flare at the freshest point (prerendered sprite).
@@ -231,17 +232,19 @@
         }
 
         // 3) Embers (independent of the ribbon, so ignition/landing bursts show too).
+        ctx.fillStyle = Trail._ember;
         for (const s of sparks) {
           const sAge = (now - s.t) / s.life;
           const e = 1 - sAge;
           if (e * 0.9 < 0.02) continue;
           const px = s.x + s.vx * (now - s.t) * 0.06 - sx;
           const py = s.y + s.vy * (now - s.t) * 0.06 - sy;
-          ctx.fillStyle = Trail._style(0, Math.min(1, e * 0.9));
+          ctx.globalAlpha = e * 0.9;
           ctx.beginPath();
           ctx.arc(px, py, 0.6 + e * 1.4, 0, Math.PI * 2);
           ctx.fill();
         }
+        ctx.globalAlpha = 1;
         ctx.globalCompositeOperation = 'source-over';
       }
 

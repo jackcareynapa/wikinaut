@@ -20,8 +20,10 @@ split:
 1. **Backend (`sdow/`, forked from jwngr/sdow)**: a Python/Flask API server that
    answers shortest-path queries over HTTP. Originally a thin fork, it has since
    diverged: memory-mapped CSR link arrays, SQLite pragmas, an LRU paths cache,
-   request-abuse limits, and search-log retention are all Wikinaut's. It returns
-   *all* shortest paths for a query, which is what powers route selection.
+   request-abuse limits, and search-log retention are all Wikinaut's. The search finds
+   *all* shortest paths; `route_selection.py` returns up to 6 that differ from each other, plus
+   the true total (`pathsCount`). The userscript falls back to counting the paths it received when
+   a backend sends no usable total, so older self-hosted backends keep working.
    Deployed to AWS: EC2 behind CloudFront, one CloudFormation stack (see
    `docs/web-server-setup.md`).
 
@@ -33,7 +35,8 @@ split:
 **Request flow:**
 panel opens, player types destination, userscript issues
 `POST https://<backend>/paths` with JSON body `{"source": <current>, "target": <dest>}`,
-backend returns path(s) as page-ID sequences plus a `pages` lookup, panel renders
+backend returns up to 6 varied shortest paths as page-ID sequences, the true total in
+`pathsCount`, and a `pages` lookup, panel renders
 them as a star map, player picks, Launch, then the ship flies link-by-link, clicking
 through the actual on-page links until it reaches the destination.
 
@@ -42,13 +45,14 @@ through the actual on-page links until it reaches the destination.
 ```
 sdow/             Python package: server.py (Flask app, validation, abuse limits),
                   breadth_first_search.py (the algorithm), database.py,
-                  csr_graph.py (memory-mapped link arrays), helpers.py
+                  csr_graph.py (memory-mapped link arrays), route_selection.py, helpers.py
 scripts/          buildDatabase.sh and friends: download and process Wikipedia dumps into
                   SQLite; build_csr_graph.py (SQLite links to CSR arrays), benchmark_paths.py;
                   build_userscript.py assembles the frontend from src/
-src/              Userscript SOURCE, split by layer: ui/ (console, autocomplete, chart flow),
+src/              Userscript SOURCE, split by layer: ui/ (console, minimized tab, autocomplete,
+                  chart flow, arrival recap),
                   engine/ (routing, titles, storage, links, traversal, prefetch), fx/ (ship, trail,
-                  star map, hyperspace), util/ (net, geom, anim, color, text), plus config.js,
+                  star map, hyperspace, finale), util/ (net, geom, anim, color, text), plus config.js,
                   styles.js (the CSS literal), state.js, init.js, and manifest.txt (build order)
 sql/              SQLite table schemas
 tests/            Backend pytest suite; runs against the mock graph, no network needed
@@ -290,6 +294,25 @@ names, exactly as when it was one file. Consequences worth knowing:
   every fixed cinematic hold through `beat()` (touchdown, departure, warp-in, launch countdown)
   and the warp CSS through `--wn-tempo`. ~1.5s of fixed holds run per page; unscaled they swamp
   the cruise on short hops and the slider reads as inert. Any new hold goes through `beat()`.
+- **The console's height must not change during a flight**, or the live Abort key moves. The chart
+  is 176px on every page, the in-flight status is one line, the date line keeps its height, and the
+  recap opens only after the flight.
+- **The star chart is drawn in real pixels at its measured width** and redrawn by a ResizeObserver,
+  because a minimized console measures 0. `StarMap.render(…, {animate})` animates the whole course
+  once when charted (`'course'`), then only the leg just flown (`'leg'`, held until `inkLastLeg()`).
+- **Minimizing is the player's choice, kept under its own GM key** (`CONFIG.minimizedKey`), so
+  resetting speed and color leaves it alone. A flight opens the console without changing the choice
+  and holds it open on the page where the flight stops. `Console.sync()` runs on every phase change.
+- **The wake is a stack of full-length strokes, not segments.** Segments beaded at their round caps
+  and came apart at high speed and low frame rates. On dark pages it is additive light; light can't
+  show on white, so there it is source-over ink with a `colorway().onLight` edge. Anything drawn
+  straight onto the article needs `onLight` on a light page. Decide with `pageIsDark()`: Wikipedia's
+  theme is a class on `<html>`, and the system color scheme counts only when that class says so.
+- **The recap is a one-time moment.** Nothing about a finished flight is stored. `FlightClock`
+  (`engine/launch.js`) counts from liftoff to arrival, page loads included, and is stopped by an
+  abort (the jump cover's included) or a stall. A saved flight with no clock shows no time. The
+  console is usable during `Finale.play`, so everything after it runs only if the phase is still
+  `ARRIVED`.
 - **CSS custom properties don't reach body-mounted layers.** During a journey `JourneyPortal`
   moves `#wikinaut-ship-shell` and `#wikinaut-jump-layer` onto `document.body`, outside
   `#wikinaut-root`. A `var()` consumed there with no declaration on the layer itself is

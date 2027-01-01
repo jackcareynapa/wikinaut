@@ -1,9 +1,10 @@
   // ─── Routing ─────────────────────────────────────────────────────────────────
 
   const Routing = {
-    // The backend returns ALL equally-short paths for a query (that's what powers the
-    // route-selection feature — no extra backend work). Map every one to a title route,
-    // de-dupe, and cap at CONFIG.maxRoutes for star-map legibility.
+    // The backend returns up to 6 varied equally short paths plus `pathsCount`, how many exist in
+    // all. Map each to a title route, de-dupe, and cap at CONFIG.maxRoutes. A backend from before
+    // pathsCount returns every path instead, so there the number received IS the total.
+    // Resolves to {routes, total}.
     // Successful charts are cached in sessionStorage (short TTL) so re-charting the same
     // pair — retries, backtracking, route-pager exploration across reloads — is instant.
     async fetchRoutes(sourceTitle, targetTitle) {
@@ -11,7 +12,7 @@
         `${Titles.canonical(sourceTitle)}${Titles.canonical(targetTitle)}`;
       const cached =
         SessionCache.get(CONFIG.routesCacheKey, cacheId, CONFIG.routesCacheTtlMs);
-      if (cached) return cached.map((route) => [...route]);
+      if (cached) return cached;
 
       let data;
       try {
@@ -59,8 +60,12 @@
           {code: 'wn/route-none'});
       }
 
-      SessionCache.put(CONFIG.routesCacheKey, cacheId, routes, CONFIG.routesCacheMax);
-      return routes;
+      const total = Number.isInteger(data.pathsCount) && data.pathsCount >= routes.length
+        ? data.pathsCount
+        : data.paths.length;
+      const charted = {routes, total};
+      SessionCache.put(CONFIG.routesCacheKey, cacheId, charted, CONFIG.routesCacheMax);
+      return charted;
     },
 
     // Backend-supplied messages (page-not-found, bad-request, MediaWiki-style errors — anything

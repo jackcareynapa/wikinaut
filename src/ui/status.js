@@ -45,6 +45,7 @@
   function positionToast() {
     const toast = dom.root?.querySelector('.wikinaut-toast');
     if (!toast) return;
-    const panelTop = dom.panel ? dom.panel.getBoundingClientRect().top : window.innerHeight - 120;
+    const host = dom.tab?.hidden === false ? dom.tab : dom.panel;
+    const panelTop = host ? host.getBoundingClientRect().top : window.innerHeight - 120;
     toast.style.bottom = `${Math.max(16, Math.round(window.innerHeight - panelTop + 10))}px`;
   }

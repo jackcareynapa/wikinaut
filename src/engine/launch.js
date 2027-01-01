@@ -3,6 +3,36 @@
   // reads the charted route the atlas above just drew; keep the section header so the
   // FX/engine boundary grep in CLAUDE.md does not mistake it for part of StarMap.
 
+  // Time spent flying: from liftoff to arrival, page loads included, minus any time spent aborted or
+  // stalled. Wall-clock times, because every page of the flight is a new document. The record rides
+  // along in the saved route.
+  const FlightClock = {
+    // The time flown so far, or null for a missing or nonsensical record.
+    elapsed(flight = runtime.flight) {
+      if (!flight || !Number.isFinite(flight.flownMs) || !Number.isFinite(flight.launchedAt)) return null;
+      const leg = flight.launchedAt ? Date.now() - flight.launchedAt : 0;
+      return flight.flownMs >= 0 && leg >= 0 ? flight.flownMs + leg : null;
+    },
+
+    // The same record with the clock stopped.
+    stopped(flight = runtime.flight) {
+      const flownMs = FlightClock.elapsed(flight);
+      return flownMs === null ? null : {flownMs, launchedAt: 0};
+    },
+
+    reset() {
+      runtime.flight = {flownMs: 0, launchedAt: 0};
+    },
+
+    start() {
+      if (runtime.flight) runtime.flight = {...FlightClock.stopped(), launchedAt: Date.now()};
+    },
+
+    stop() {
+      runtime.flight = FlightClock.stopped();
+    },
+  };
+
   async function beginWalk() {
     const route = runtime.route || Storage.load()?.route;
     if (!route || route.length < 2) {
@@ -20,7 +50,9 @@
 
     runtime.abortRequested = false;
     runtime.navigating = false;
+    if (currentIndex === 0) FlightClock.reset();   // from the top; partway along, the time carries on
     Storage.saveRoute(route, {active: true, currentIndex});
+    const keyFocused = document.activeElement === dom.beginButton;
     dom.beginButton.disabled = true;
 
     // Scan for the first hop's link DURING the countdown (it is ~2.5s of otherwise idle time),
@@ -53,6 +85,8 @@
     const reduce = prefersReducedMotion();
     try {
       Phase.set(PHASES.COUNTDOWN);
+      // Disabling the key dropped its focus. It is Abort now, so a second Enter must reach it.
+      if (keyFocused) dom.beginButton.focus({preventScroll: true});
       await LaunchSequence.arm(reduce);
       Traversal.checkpoint();
       await LaunchSequence.countdown(reduce, (n) => {
@@ -65,6 +99,8 @@
       Traversal.checkpoint();
       Phase.set(PHASES.LAUNCHING);
       setStatus('Launch!');
+      FlightClock.start();
+      Storage.saveRoute(route, {active: true, currentIndex});
       await LaunchSequence.liftoff(reduce);
       Traversal.checkpoint();
     } catch (error) {

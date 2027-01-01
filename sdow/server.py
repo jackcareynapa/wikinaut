@@ -17,6 +17,7 @@ from flask import Flask, request, jsonify
 from sdow.csr_graph import CSRGraph
 from sdow.database import Database
 from sdow.helpers import InvalidRequest, is_str
+from sdow.route_selection import select_varied_paths
 
 # Log a warning for any /paths query slower than this. Observability only — does not change
 # search behavior or cap query time; the BFS algorithm itself is untouched.
@@ -263,8 +264,9 @@ def shortest_paths_route():
       target: The title of the page at which to end the search.
 
     Returns:
-      dict: A JSON-ified dictionary containing the shortest paths (represented by a list of lists of
-            page IDs) and the corresponding pages data (represented by a dictionary of page IDs).
+      dict: A JSON-ified dictionary containing up to 6 varied shortest paths (represented by a
+            list of lists of page IDs), the corresponding pages data (represented by a dictionary
+            of page IDs), and pathsCount, the total number of shortest paths that exist.
 
     Raises:
       InvalidRequest: If either of the provided titles correspond to pages which do not exist.
@@ -317,6 +319,7 @@ def shortest_paths_route():
       'targetPageTitle': target_page_title,
       'isSourceRedirected': is_source_redirected,
       'isTargetRedirected': is_target_redirected,
+      'pathsCount': len(paths),
   }
 
   # No paths found.
@@ -326,13 +329,15 @@ def shortest_paths_route():
     response['pages'] = {}
   # Paths found
   else:
+    returned_paths = select_varied_paths(paths)
+
     # Get a list of all IDs.
     page_ids_set = set()
-    for path in paths:
+    for path in returned_paths:
       for page_id in path:
         page_ids_set.add(page_id)
 
-    response['paths'] = paths
+    response['paths'] = returned_paths
     # Titles come straight from the local pages table — no live Wikipedia call in the request
     # path. jsonify stringifies the integer keys, so the wire shape is unchanged.
     response['pages'] = database.fetch_page_titles(page_ids_set)

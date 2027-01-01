@@ -26,6 +26,8 @@ ui/panel.js
 ui/status.js
 ui/autocomplete.js
 ui/flow.js
+ui/minimize.js
+ui/recap.js
 fx/star-map.js
 
 engine/launch.js
@@ -40,6 +42,7 @@ fx/jump-cover.js
 ui/dock.js
 fx/figure.js
 fx/launch-sequence.js
+fx/finale.js
 
 engine/traversal.js
 engine/links.js

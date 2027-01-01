@@ -6,6 +6,10 @@
     route: null,        // the SELECTED route — every flight consumer reads only this
     routes: null,       // all equally-short routes from the last chart (≤ CONFIG.maxRoutes)
     routeIndex: 0,      // which of `routes` is selected
+    routesTotal: 0,     // how many equally short routes exist, charted or not
+    // {flownMs, launchedAt} for the recap's flight time (see FlightClock), or null if this course
+    // came from a version that didn't keep one.
+    flight: null,
     selectedPage: null,
     figureAngle: 0,
     isWalking: false,
@@ -70,6 +74,7 @@
         dom.panel.dataset.flying = next === PHASES.FLYING ? 'true' : 'false';
       }
       syncFlightControls(prev);
+      Console.sync();
     },
     is(...names) {
       return names.includes(runtime.phase);

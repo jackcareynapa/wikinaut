@@ -26,7 +26,8 @@
     backendUrlKey: 'wikinaut:backendUrl',
     routeStorageKey: 'wikinautState:v1',
     settingsStorageKey: 'wikinautSettings:v1',
-    routesCacheKey: 'wikinaut:routes:v1',
+    minimizedKey: 'wikinaut:consoleMinimized',
+    routesCacheKey: 'wikinaut:routes:v2',
     aliasCacheKey: 'wikinaut:aliases:v1',
     routesCacheTtlMs: 15 * 60 * 1000,  // charted routes go stale gracefully — the graph is a
                                        // monthly dump, but a short TTL keeps re-charts honest
@@ -61,9 +62,10 @@
     jumpDurationMs: 700,  // every warp CSS animation interpolates this, so all FX rescale together
     autocompleteLimit: 6,
     autocompleteDebounceMs: 180,
-    maxRoutes: 6,           // backend returns ALL equally-short paths; cap what the star map
-                            // renders/cycles so the chart stays legible
-    routeSketchMs: 900,
+    maxRoutes: 6,           // the backend sends at most 6 varied routes, but an older self-hosted
+                            // one sends every path, so cap what the star map draws here too
+    routeSketchMs: 750,         // plotting a new course onto the star chart, left to right
+    legInkMs: 650,              // inking the leg just flown, after the ship arrives
     trailFadeMs: 1100,
     panelReservePx: 120,
     // The cover drawn over a page change (JumpCover). Only a jump this recent may draw one, so a

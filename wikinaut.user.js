@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wikinaut
 // @namespace    https://github.com/jackcareynapa/wikinaut
-// @version      1.2.0
+// @version      1.3.0
 // @description  Chart a course through Wikipedia. Wikinaut finds the shortest link-path to any article and flies you there through hyperspace.
 // @author       jackcareynapa
 // @match        https://en.wikipedia.org/wiki/*
@@ -55,7 +55,8 @@
     backendUrlKey: 'wikinaut:backendUrl',
     routeStorageKey: 'wikinautState:v1',
     settingsStorageKey: 'wikinautSettings:v1',
-    routesCacheKey: 'wikinaut:routes:v1',
+    minimizedKey: 'wikinaut:consoleMinimized',
+    routesCacheKey: 'wikinaut:routes:v2',
     aliasCacheKey: 'wikinaut:aliases:v1',
     routesCacheTtlMs: 15 * 60 * 1000,  // charted routes go stale gracefully — the graph is a
                                        // monthly dump, but a short TTL keeps re-charts honest
@@ -90,9 +91,10 @@
     jumpDurationMs: 700,  // every warp CSS animation interpolates this, so all FX rescale together
     autocompleteLimit: 6,
     autocompleteDebounceMs: 180,
-    maxRoutes: 6,           // backend returns ALL equally-short paths; cap what the star map
-                            // renders/cycles so the chart stays legible
-    routeSketchMs: 900,
+    maxRoutes: 6,           // the backend sends at most 6 varied routes, but an older self-hosted
+                            // one sends every path, so cap what the star map draws here too
+    routeSketchMs: 750,         // plotting a new course onto the star chart, left to right
+    legInkMs: 650,              // inking the leg just flown, after the ship arrives
     trailFadeMs: 1100,
     panelReservePx: 120,
     // The cover drawn over a page change (JumpCover). Only a jump this recent may draw one, so a
@@ -255,7 +257,7 @@
       z-index: 2147483000;
       width: min(960px, calc(100vw - 28px));
       display: grid;
-      grid-template-columns: 1fr auto auto auto;
+      grid-template-columns: 1fr auto auto auto auto;
       align-items: center;
       gap: 10px 12px;
       padding: 13px 18px;
@@ -476,9 +478,41 @@
       color: var(--wn-accent-glow);
       margin-bottom: 6px;
     }
+    /* In flight the readout keeps to one line: a wrapped one made the console taller, which slid the
+       live Abort key out from under the pointer. */
+    #wikinaut-panel:is([data-phase="countdown"], [data-phase="launching"], [data-phase="flying"]) #wikinaut-status {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
     /* Faults switch the readout to the signal color — nothing else on the console is red. */
     #wikinaut-status[data-error="true"] { color: var(--wn-signal); }
     #wikinaut-status[data-error="true"]::before { content: '⚠ '; }
+
+    /* Arrival recap: the finished chart's title. The status line stays in the page for screen
+       readers, which announce it. */
+    #wikinaut-recap {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      gap: 6px 30px;
+      padding: 4px 4px 8px;
+      animation: wikinaut-plot-on 420ms ease both;
+    }
+    #wikinaut-recap[hidden], #wikinaut-recap [hidden] { display: none; }
+    #wikinaut-recap span { font: 500 13px/1.4 ${TYPE.label}; color: var(--wn-dim-white); }
+    #wikinaut-recap strong { display: block; font: 400 25px/1.1 ${TYPE.chart}; color: var(--wn-parchment); }
+    #wikinaut-recap-title { flex: 1 1 260px; min-width: 0; }
+    #wikinaut-recap-title strong { font-style: italic; font-size: 28px; color: var(--wn-accent-hot); overflow-wrap: anywhere; }
+    .wikinaut-recap-figure { white-space: nowrap; }
+    #wikinaut-recap-close { align-self: center; margin-left: auto; }
+    #wikinaut-panel[data-recap="true"] #wikinaut-status {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
 
     /* Coarse phase accents on the panel frame (data-phase is the single source of truth for
        "where are we in the flight loop"; data-launch/data-jumping/data-flying below are the
@@ -559,14 +593,7 @@
     }
 
     /* Alternate equally-short routes: dim, thin underlay fan beneath the selected path. */
-    .wikinaut-route-alt path {
-      fill: none;
-      stroke-width: 1;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-      stroke-dasharray: 3 3;
-      opacity: 0.75;
-    }
+    .wikinaut-route-alt { fill: none; stroke-width: 1; stroke-linecap: round; stroke-dasharray: 3 4; }
 
     /* Star-chart screen — grows in place when a course is charted (data-expanded). */
     #wikinaut-starmap {
@@ -585,86 +612,62 @@
     }
     #wikinaut-starchart { display: block; width: 100%; height: 176px; }
 
-    /* Graticule: hairline chart-blue rings and meridians, like an atlas plate's grid. */
-    .wikinaut-chart-grid line { stroke: rgba(var(--wn-blue-rgb),0.22); stroke-width: 0.4; }
-    .wikinaut-chart-ring { fill: none; stroke: rgba(var(--wn-blue-rgb),0.26); stroke-width: 0.5; }
-    .wikinaut-chart-tick { stroke: rgba(var(--wn-blue-rgb),0.35); stroke-width: 0.6; }
+    /* Graticule: hairline chart-blue meridians and parallels, like an atlas plate's grid. */
+    .wikinaut-chart-grid path { fill: none; stroke: rgba(var(--wn-blue-rgb),0.2); stroke-width: 0.7; }
     .wikinaut-chart-star { fill: var(--wn-parchment); }
 
-    /* The voyage line: a dotted survey track with the plotted course inked in gold on top. */
-    #wikinaut-route-track {
+    /* The course: pencilled in dots, dashed while it is being flown, solid ink once flown. */
+    .wikinaut-leg, .wikinaut-leg-pencil {
       fill: none;
-      stroke: rgba(var(--wn-accent-rgb),0.30);
-      stroke-width: 1.2;
+      stroke: rgba(var(--wn-parchment-rgb),0.5);
+      stroke-width: 1.8;
       stroke-linecap: round;
-      stroke-dasharray: 0.5 5;
+      stroke-dasharray: 0.1 7;
     }
-    #wikinaut-route-path {
-      fill: none;
-      stroke: var(--wn-accent);
-      stroke-width: 1.4;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-      filter: drop-shadow(0 0 3px rgba(var(--wn-accent-rgb),0.45));
+    .wikinaut-leg.flown { stroke: var(--wn-accent); stroke-width: 2.6; stroke-dasharray: none; }
+    .wikinaut-leg.held { visibility: hidden; }
+    .wikinaut-chart-ship { display: none; fill: var(--wn-accent-hot); }
+    #wikinaut-panel:is([data-phase="countdown"], [data-phase="launching"], [data-phase="flying"]) .wikinaut-leg.current {
+      stroke: var(--wn-accent-glow);
+      stroke-dasharray: 7 6;
     }
+    #wikinaut-panel:is([data-phase="countdown"], [data-phase="launching"], [data-phase="flying"]) .wikinaut-chart-ship { display: block; }
 
-    .wikinaut-wp {
-      opacity: 0;
-      transform: scale(0.3);
-      transform-box: fill-box;
-      transform-origin: center;
-      animation: wikinaut-wp-pop 380ms cubic-bezier(.2,.8,.2,1) forwards;
-      animation-delay: var(--d, 0ms);
-    }
-    .wikinaut-wp-node { fill: var(--wn-space-ink); stroke: rgba(var(--wn-parchment-rgb),0.55); stroke-width: 1; }
-    .wikinaut-wp-core { fill: rgba(var(--wn-parchment-rgb),0.85); }
-    /* Star names in the atlas serif, italicized — the chart's signature lettering. */
+    .wikinaut-wp-node { fill: var(--wn-space-ink); stroke: rgba(var(--wn-parchment-rgb),0.65); stroke-width: 1.3; }
+    .wikinaut-wp.flown .wikinaut-wp-node { fill: var(--wn-accent); stroke: var(--wn-accent); }
+    .wikinaut-wp.current .wikinaut-wp-node { stroke: var(--wn-accent-glow); stroke-width: 2.2; }
+    /* A page several routes pass through is ONE star; a brighter rim marks where they converge. */
+    .wikinaut-wp.shared:not(.flown) .wikinaut-wp-node { stroke: rgba(var(--wn-parchment-rgb),0.9); }
+    /* Waypoints only the OTHER routes visit: quiet unlabelled markers. */
+    .wikinaut-wp.off-route .wikinaut-wp-node { stroke: rgba(var(--wn-blue-rgb),0.8); }
+    /* The destination is the brightest star on the plate. */
+    .wikinaut-wp.dest .wikinaut-wp-node { fill: var(--wn-accent-hot); stroke: none; }
+    .wikinaut-wp-leader { stroke: rgba(var(--wn-parchment-rgb),0.35); stroke-width: 0.7; }
+    /* Star names in the atlas serif, italicized: the chart's signature lettering. The plate-colored
+       outline keeps a name readable where a route line passes behind it. */
     .wikinaut-wp-label {
-      fill: rgba(var(--wn-parchment-rgb),0.78);
+      fill: rgba(var(--wn-parchment-rgb),0.86);
+      stroke: var(--wn-space-ink);
+      stroke-width: 5px;
+      stroke-linejoin: round;
+      paint-order: stroke;
       font-family: ${TYPE.chart};
       font-style: italic;
-      font-size: 8.5px;
-      letter-spacing: 0.2px;
     }
-    /* A page several routes pass through is ONE star — the layout is keyed on node identity,
-       so the paths converge on it. A wider halo makes that convergence read at a glance. */
-    .wikinaut-wp.shared .wikinaut-wp-node {
-      stroke: rgba(var(--wn-parchment-rgb),0.9);
-      stroke-width: 1.4;
-      filter: drop-shadow(0 0 4px rgba(var(--wn-blue-glow-rgb),0.5));
-    }
-    /* Waypoints only the OTHER routes visit: quiet unlabelled markers. */
-    .wikinaut-wp.off-route .wikinaut-wp-node {
-      stroke: rgba(var(--wn-blue-rgb),0.65);
-      stroke-width: 0.9;
-    }
-    .wikinaut-wp.current .wikinaut-wp-node { stroke: var(--wn-accent); }
-    #wikinaut-panel:is([data-phase="plotting"], [data-phase="course-ready"],
-        [data-phase="countdown"], [data-phase="launching"], [data-phase="flying"],
-        [data-phase="arrived"]) .wikinaut-wp.current .wikinaut-wp-node {
-      animation: wikinaut-wp-pulse 1.8s ease-in-out infinite;
-    }
-    .wikinaut-wp.current .wikinaut-wp-core { fill: var(--wn-accent); }
-    @keyframes wikinaut-wp-pulse {
-      0%,100% { filter: drop-shadow(0 0 3px rgba(var(--wn-accent-rgb),0.4)); }
-      50%     { filter: drop-shadow(0 0 8px rgba(var(--wn-accent-rgb),0.9)); }
-    }
-    .wikinaut-wp.current .wikinaut-wp-label { fill: var(--wn-accent-glow); }
-    .wikinaut-wp.next .wikinaut-wp-node { stroke: var(--wn-blue-glow); }
-    .wikinaut-wp.next .wikinaut-wp-core { fill: var(--wn-blue-glow); }
-    .wikinaut-wp.next .wikinaut-wp-label { fill: var(--wn-blue-glow); }
-    /* The destination is the brightest star on the plate. */
-    .wikinaut-wp.dest .wikinaut-wp-node { stroke: var(--wn-accent); stroke-width: 1.4; }
-    .wikinaut-wp.dest .wikinaut-wp-core { fill: var(--wn-accent-hot); }
+    .wikinaut-wp:is(.current, .dest) .wikinaut-wp-label { fill: var(--wn-accent-hot); }
 
-    @keyframes wikinaut-wp-pop {
-      from { opacity: 0; transform: scale(0.3); }
-      to   { opacity: 1; transform: scale(1); }
+    /* A newly charted course is plotted on from left to right; every later redraw is still. */
+    #wikinaut-starchart[data-plotting="true"] :is(.wikinaut-leg, .wikinaut-wp, .wikinaut-route-alt) {
+      animation: wikinaut-plot-on 260ms ease both;
+      animation-delay: var(--d, 0ms);
     }
+    @keyframes wikinaut-plot-on { from { opacity: 0; } }
 
     /* Atlas imprint line — the plate's publication cartouche. */
     #wikinaut-freshness {
       margin-top: 5px;
+      min-height: 14px;   /* the date loads late; it must not push the Abort key up */
+      line-height: 14px;
       font-family: ${TYPE.label};
       font-size: 9.5px;
       font-weight: 600;
@@ -849,6 +852,56 @@
       animation: wikinaut-landing-burst 640ms cubic-bezier(.2,.7,.3,1) forwards;
     }
 
+    /* ── Minimized tab ─────────────────────────────────────────────────── */
+
+    #wikinaut-panel[data-minimized="true"] { display: none; }
+    /* Lined up with the console's right edge, which also keeps it off Wikipedia's own button in
+       the bottom right corner. */
+    #wikinaut-tab {
+      position: fixed;
+      right: max(14px, calc((100% - 960px) / 2));
+      bottom: 0;
+      z-index: 2147483000;
+      display: flex;
+      max-width: calc(100vw - 28px);
+      overflow: hidden;
+      background: linear-gradient(180deg, #181E31 0%, #10141F 100%);
+      border: 1px solid rgba(0,0,0,0.65);
+      border-bottom: none;
+      border-radius: 6px 6px 0 0;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 4px 18px rgba(0,0,0,0.4);
+    }
+    #wikinaut-tab[hidden], #wikinaut-tab [hidden] { display: none; }
+    #wikinaut-tab button {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      height: 40px;
+      min-width: 0;
+      padding: 0 14px;
+      border: none;
+      background: transparent;
+      color: var(--wn-parchment);
+      font: 600 13px ${TYPE.label};
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background 120ms;
+    }
+    #wikinaut-tab button:hover { background: rgba(var(--wn-accent-rgb),0.12); }
+    #wikinaut-tab button:focus-visible { outline: 2px solid var(--wn-accent-glow); outline-offset: -3px; }
+    #wikinaut-tab svg { flex: none; fill: var(--wn-accent); }
+    #wikinaut-tab-course { overflow: hidden; text-overflow: ellipsis; }
+    #wikinaut-tab-course[data-course="true"] { font: italic 15px ${TYPE.chart}; }
+    #wikinaut-tab-jumps { flex: none; color: var(--wn-dim-white); font-weight: 500; }
+    #wikinaut-tab-jumps:empty { display: none; }
+    #wikinaut-tab #wikinaut-tab-launch {
+      flex: none;
+      background: linear-gradient(180deg, var(--wn-accent-glow) 0%, var(--wn-accent) 60%, var(--wn-accent-deep) 100%);
+      color: var(--wn-ink);
+    }
+    #wikinaut-tab #wikinaut-tab-launch:hover { background: var(--wn-accent-glow); }
+    #wikinaut-tab #wikinaut-tab-launch:focus-visible { outline-color: var(--wn-ink); }
+
     /* ── Settings drawer ───────────────────────────────────────────────── */
 
     #wikinaut-settings-section {
@@ -980,8 +1033,10 @@
     .wikinaut-ship-flame-core  { fill: #FFFFFF; }
     /* Cruise thrust: cyan flame, fast flicker (no orange). */
     #wikinaut-ship-shell[data-pose="walking"] .wikinaut-ship-flame,
+    #wikinaut-ship-shell[data-pose="victory"] .wikinaut-ship-flame,
     #wikinaut-ship-shell[data-pose="push"] .wikinaut-ship-flame { opacity: 1; }
     #wikinaut-ship-shell[data-pose="walking"] .wikinaut-ship-flame-flicker,
+    #wikinaut-ship-shell[data-pose="victory"] .wikinaut-ship-flame-flicker,
     #wikinaut-ship-shell[data-pose="push"] .wikinaut-ship-flame-flicker { animation: wikinaut-flame-flicker2 110ms steps(2) infinite; }
     /* Launch torch: longer, with a white-hot core + orange base (wins over cruise). */
     #wikinaut-ship-shell[data-thrust="launch"] .wikinaut-ship-flame { opacity: 1; transform: scaleX(1.55); }
@@ -996,9 +1051,6 @@
     }
 
     .wikinaut-ship-body { transform-origin: 50% 50%; }
-    #wikinaut-ship-shell[data-pose="victory"] .wikinaut-ship-body { animation: wikinaut-orbit 2.4s linear infinite; }
-
-    @keyframes wikinaut-orbit { from { transform: rotate(0); } to { transform: rotate(360deg); } }
 
     /* ── Trail canvas ──────────────────────────────────────────────────── */
     #wikinaut-trail-canvas { position: fixed; inset: 0; pointer-events: none; z-index: 2147483001; }
@@ -1203,6 +1255,10 @@
        the plate's paint and on each OTHER child, never an opacity on the panel, which would take
        the key with it. */
     #wikinaut-panel > * { transition: opacity 220ms ease; }
+    /* That rule outranks .wikinaut-button, so the keys' own easing has to be restated with it. */
+    #wikinaut-panel > .wikinaut-button {
+      transition: opacity 220ms ease, box-shadow 120ms, background 120ms, color 120ms, transform 80ms;
+    }
     #wikinaut-panel[data-jumping="true"] {
       pointer-events: none;
       z-index: 2147483647;   /* over the hyperspace field, so the flash can't bury the key */
@@ -1312,7 +1368,7 @@
     /* ── Responsive ────────────────────────────────────────────────────── */
 
     @media (max-width: 640px) {
-      #wikinaut-panel { grid-template-columns: 1fr auto auto; gap: 8px; padding: 10px 12px; }
+      #wikinaut-panel { grid-template-columns: 1fr auto auto auto; gap: 8px; padding: 10px 12px; }
       .wikinaut-field { grid-column: 1 / -1; }
       .wikinaut-button:not(.icon) { padding-left: 9px; padding-right: 9px; }
       #wikinaut-settings-section { grid-template-columns: auto 1fr; }
@@ -1321,9 +1377,9 @@
     /* ── Reduced motion ────────────────────────────────────────────────────
        The JS flight path already collapses its timings and skips the warp/ignition
        visuals when reduce is set; here we silence every surviving decorative CSS
-       keyframe (engine pulse/orbit/flame flicker, launch gantry/smoke/shake/ignition/
+       keyframe (engine flame flicker, launch gantry/smoke/shake/ignition/
        shockwave, hyperspace zoom/streaks/flash/tunnel/ring/stretch, reticle, bursts,
-       plotting blink, launch-ready pulse, waypoint pop/pulse, toast slide) so nothing
+       plotting blink, launch-ready pulse, toast slide) so nothing
        loops or jitters. */
     @media (prefers-reduced-motion: reduce) {
       #wikinaut-ship-shell .wikinaut-ship-body,
@@ -1335,15 +1391,11 @@
       .wikinaut-reticle, .wikinaut-landing-burst,
       .wikinaut-ignition, .wikinaut-shockwave,
       .wikinaut-reveal-pulse,
-      .wikinaut-toast,
+      .wikinaut-toast, #wikinaut-recap,
       #wikinaut-panel[data-phase="plotting"] #wikinaut-status,
-      #wikinaut-panel[data-phase="course-ready"] #wikinaut-begin-button,
-      .wikinaut-wp,
-      .wikinaut-wp-node {
+      #wikinaut-panel[data-phase="course-ready"] #wikinaut-begin-button {
         animation: none !important;
       }
-      /* wp-pop starts waypoints at opacity 0 — without the animation they must land visible. */
-      .wikinaut-wp { opacity: 1; transform: none; }
       #wikinaut-route-card { background-position: 0 0; }
     }
   `;
@@ -1356,6 +1408,10 @@
     route: null,        // the SELECTED route — every flight consumer reads only this
     routes: null,       // all equally-short routes from the last chart (≤ CONFIG.maxRoutes)
     routeIndex: 0,      // which of `routes` is selected
+    routesTotal: 0,     // how many equally short routes exist, charted or not
+    // {flownMs, launchedAt} for the recap's flight time (see FlightClock), or null if this course
+    // came from a version that didn't keep one.
+    flight: null,
     selectedPage: null,
     figureAngle: 0,
     isWalking: false,
@@ -1420,6 +1476,7 @@
         dom.panel.dataset.flying = next === PHASES.FLYING ? 'true' : 'false';
       }
       syncFlightControls(prev);
+      Console.sync();
     },
     is(...names) {
       return names.includes(runtime.phase);
@@ -1682,7 +1739,7 @@
     },
   };
 
-  // ─── Trail canvas (white-hot → ship color → derived-tail particle wake) ────────
+  // ─── Trail canvas (the ship's wake: one tapering ribbon, plus embers) ─────────
 
   const Trail = {
     canvas: null,
@@ -1691,15 +1748,13 @@
     sparks: [],
     _lastPointTime: 0,
     _dpr: 1,
-    // Draw-time caches, rebuilt only when the player's colors change (never per frame):
-    // the 48-bucket wake color ramp and the prerendered nozzle-flare sprite.
+    // Draw-time caches, rebuilt only when the player's color or the page's theme changes (never
+    // per frame): the wake's strokes, the ember color, and the prerendered nozzle-flare sprite.
     _paletteKey: '',
-    _rampBuckets: null,
+    _dark: false,
+    _strokes: null,
+    _ember: '',
     _flareSprite: null,
-    // rgba() strings per (bucket, alpha step), filled lazily and dropped with the palette: the
-    // ribbon strokes ~360 segments a frame, and formatting a fresh color string (plus toFixed)
-    // for each one was pure per-frame garbage.
-    _styles: [],
 
     init() {
       const canvas = document.createElement('canvas');
@@ -1791,31 +1846,43 @@
       FxLoop.add(Trail._draw, 'draw');
     },
 
-    // Rebuilds the wake color ramp (48 pre-mixed {r,g,b} buckets: white-hot core → ship
-    // color → derived tail) and the prerendered nozzle-flare sprite. All three stops come
-    // from the ONE player color via Settings.colorway(). Cheap and idempotent — _draw calls
-    // it every frame and it no-ops unless the player's color actually changed.
+    // The ribbon is LAYERS full-length strokes laid on top of each other, each reaching less far back
+    // than the one below and drawn wider, so together they taper, brighten and fade toward the
+    // tail. Every stroke is one unbroken path. The wake used to be ~360 separate segments, whose
+    // round caps overlapped into beads and which came apart at high speed and low frame rates.
+    LAYERS: 18,   // few enough to be cheap, enough that each step in width is under a pixel
+
+    // Works out those strokes, widest-reaching first, and the nozzle-flare sprite. All colors come
+    // from the ONE player color via Settings.colorway(). _draw calls this every frame; it does
+    // nothing unless the color or the page's theme changed.
+    //
+    // On a dark page the wake is light: a soft halo and a bright core, blended additively. Light
+    // can't show on a white page, so there it is ink: a dark edge under the ship's color.
     _refreshPalette() {
       const cw = Settings.colorway();
-      const key = cw.base;
-      if (key === Trail._paletteKey && Trail._rampBuckets) return;
+      const dark = pageIsDark();
+      const key = `${cw.base}${dark}`;
+      if (key === Trail._paletteKey && Trail._strokes) return;
       Trail._paletteKey = key;
+      Trail._dark = dark;
 
-      const core = hexToRgb(cw.trailCore); // hottest, at the nozzle
+      const passes = dark
+        ? [{tail: cw.trailTail, head: cw.base, alpha: 0.03, width: 18, min: 4},
+          {tail: cw.base, head: cw.trailCore, alpha: 0.075, width: 7, min: 1.5}]
+        : [{tail: cw.onLight, head: cw.onLight, alpha: 0.17, width: 11, min: 3.5},
+          {tail: cw.base, head: cw.base, alpha: 0.13, width: 6, min: 1}];
+      Trail._strokes = passes.flatMap(({tail, head, alpha, width, min}) =>
+        Array.from({length: Trail.LAYERS}, (_, i) => {
+          const near = i / Trail.LAYERS;   // 0: the whole wake … just under 1: only the nozzle end
+          return {
+            reach: 1 - near,
+            style: rgbaFromHex(mixHex(tail, head, near), alpha),
+            width: min + width * near,
+          };
+        }));
+      Trail._ember = dark ? cw.trailCore : cw.onLight;
+      const core = hexToRgb(cw.trailCore);
       const mid = hexToRgb(cw.base);
-      const tail = hexToRgb(cw.trailTail);
-      const mix = (c1, c2, t) => ({
-        r: Math.round(lerp(c1.r, c2.r, t)),
-        g: Math.round(lerp(c1.g, c2.g, t)),
-        b: Math.round(lerp(c1.b, c2.b, t)),
-      });
-      const buckets = [];
-      for (let i = 0; i < 48; i += 1) {
-        const age = i / 47;
-        buckets.push(age < 0.5 ? mix(core, mid, age / 0.5) : mix(mid, tail, (age - 0.5) / 0.5));
-      }
-      Trail._rampBuckets = buckets;
-      Trail._styles = [];
 
       // Nozzle flare, drawn once into an offscreen sprite (36×36 CSS px at device resolution)
       // instead of a createRadialGradient per frame.
@@ -1833,17 +1900,22 @@
       Trail._flareSprite = sprite;
     },
 
-    // Alpha is quantized to 1/200 steps, below what the additive blend can show.
-    _style(bucket, alpha) {
-      const q = Math.round(alpha * 200);
-      const key = bucket * 201 + q;
-      let style = Trail._styles[key];
-      if (style === undefined) {
-        const c = Trail._rampBuckets[bucket];
-        style = `rgba(${c.r},${c.g},${c.b},${(q / 200).toFixed(3)})`;
-        Trail._styles[key] = style;
+    // Trace the wake from the ship back to `reach` (a fraction of the fade time) as one smooth path:
+    // curves through the midpoints between samples, so a slow frame rate doesn't show as corners.
+    // The far end is interpolated to the exact age, or the tail would retreat in visible steps.
+    _trace(ctx, pts, now, reach, sx, sy) {
+      const oldest = now - CONFIG.trailFadeMs * reach;
+      let i = pts.length - 1;
+      ctx.beginPath();
+      ctx.moveTo(pts[i].x - sx, pts[i].y - sy);
+      for (i -= 1; i > 0 && pts[i].t > oldest; i -= 1) {
+        ctx.quadraticCurveTo(pts[i].x - sx, pts[i].y - sy,
+          (pts[i].x + pts[i - 1].x) / 2 - sx, (pts[i].y + pts[i - 1].y) / 2 - sy);
       }
-      return style;
+      const a = pts[i];
+      const b = pts[i + 1];
+      const t = clamp((oldest - a.t) / ((b.t - a.t) || 1), 0, 1);
+      ctx.lineTo(lerp(a.x, b.x, t) - sx, lerp(a.y, b.y, t) - sy);
     },
 
     // Runs in the shared FxLoop's DRAW phase — after every mover has had its turn, so the
@@ -1882,31 +1954,17 @@
         // pinned to the article while the camera moves (the canvas itself stays fixed).
         const sx = window.scrollX;
         const sy = window.scrollY;
-        // Additive blending fuses the overlapping segments into one continuous glow.
-        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalCompositeOperation = Trail._dark ? 'lighter' : 'source-over';
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
 
         if (hasRibbon) {
-          // 1) Connected, tapering ribbon — thick & white-hot at the ship, thinning and
-          //    cooling toward the tail. Drawn twice (soft underlay + bright core); segments
-          //    too faint to see (alpha < 0.02) are skipped entirely.
-          for (let pass = 0; pass < 2; pass += 1) {
-            const alphaScale = pass === 0 ? 0.16 : 0.5;
-            const widthBoost = pass === 0 ? 2.4 : 1;
-            for (let i = 1; i < pts.length; i += 1) {
-              const b = pts[i];
-              const age = (now - b.t) / fadeMs;
-              const e = 1 - age;
-              const alpha = e * e * alphaScale;
-              if (alpha < 0.02) continue;
-              ctx.lineWidth = (1 + e * e * 8) * widthBoost;
-              ctx.strokeStyle = Trail._style(Math.min(47, Math.max(0, Math.round(age * 47))), alpha);
-              ctx.beginPath();
-              ctx.moveTo(pts[i - 1].x - sx, pts[i - 1].y - sy);
-              ctx.lineTo(b.x - sx, b.y - sy);
-              ctx.stroke();
-            }
+          // 1) The ribbon.
+          for (const {reach, style, width} of Trail._strokes) {
+            Trail._trace(ctx, pts, now, reach, sx, sy);
+            ctx.lineWidth = width;
+            ctx.strokeStyle = style;
+            ctx.stroke();
           }
 
           // 2) Bright nozzle flare at the freshest point (prerendered sprite).
@@ -1915,17 +1973,19 @@
         }
 
         // 3) Embers (independent of the ribbon, so ignition/landing bursts show too).
+        ctx.fillStyle = Trail._ember;
         for (const s of sparks) {
           const sAge = (now - s.t) / s.life;
           const e = 1 - sAge;
           if (e * 0.9 < 0.02) continue;
           const px = s.x + s.vx * (now - s.t) * 0.06 - sx;
           const py = s.y + s.vy * (now - s.t) * 0.06 - sy;
-          ctx.fillStyle = Trail._style(0, Math.min(1, e * 0.9));
+          ctx.globalAlpha = e * 0.9;
           ctx.beginPath();
           ctx.arc(px, py, 0.6 + e * 1.4, 0, Math.PI * 2);
           ctx.fill();
         }
+        ctx.globalAlpha = 1;
         ctx.globalCompositeOperation = 'source-over';
       }
 
@@ -2009,7 +2069,15 @@
         <button id="wikinaut-begin-button" class="wikinaut-button secondary" type="button" disabled>Launch</button>
         <button id="wikinaut-settings-button" class="wikinaut-button secondary icon" type="button" title="Console settings"
           aria-label="Console settings" aria-controls="wikinaut-settings-section" aria-expanded="false"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="2.4"></circle><path d="M8 1.4v2M8 12.6v2M1.4 8h2M12.6 8h2M3.3 3.3l1.5 1.5M11.2 11.2l1.5 1.5M12.7 3.3l-1.5 1.5M4.8 11.2l-1.5 1.5"></path></svg></button>
+        <button id="wikinaut-minimize-button" class="wikinaut-button secondary icon" type="button" title="Minimize console"
+          aria-label="Minimize console" aria-controls="wikinaut-panel" aria-expanded="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6l5 5 5-5"></path></svg></button>
         <div id="wikinaut-route-card">
+          <div id="wikinaut-recap" role="group" aria-label="Arrival recap" hidden>
+            <div id="wikinaut-recap-title"><span>You have arrived at</span><strong id="wikinaut-recap-place"></strong></div>
+            <div id="wikinaut-recap-jumps" class="wikinaut-recap-figure"><strong></strong> <span></span></div>
+            <div id="wikinaut-recap-time" class="wikinaut-recap-figure"><strong></strong> <span>flight time</span></div>
+            <button id="wikinaut-recap-close" class="wikinaut-button secondary" type="button">Close</button>
+          </div>
           <div id="wikinaut-status" role="status">${IDLE_STATUS}</div>
           <div id="wikinaut-route-pager" hidden>
             <button id="wikinaut-route-prev" class="wikinaut-button secondary icon" type="button"
@@ -2041,6 +2109,11 @@
           <button id="wikinaut-settings-reset" class="wikinaut-button secondary" type="button">Reset speed &amp; color</button>
         </div>
       </section>
+      <div id="wikinaut-tab" role="group" aria-label="Wikinaut" hidden>
+        <button id="wikinaut-tab-open" type="button" aria-controls="wikinaut-panel" aria-expanded="false"
+          title="Open the Wikinaut console"><svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1L17 17L10 13.5L3 17Z"></path></svg><span id="wikinaut-tab-course"></span><span id="wikinaut-tab-jumps"></span></button>
+        <button id="wikinaut-tab-launch" type="button" hidden>Launch</button>
+      </div>
     `;
     document.documentElement.append(root);
 
@@ -2055,7 +2128,18 @@
       chartButton: root.querySelector('#wikinaut-chart-button'),
       beginButton: root.querySelector('#wikinaut-begin-button'),
       settingsButton: root.querySelector('#wikinaut-settings-button'),
+      minimizeButton: root.querySelector('#wikinaut-minimize-button'),
+      tab: root.querySelector('#wikinaut-tab'),
+      tabOpen: root.querySelector('#wikinaut-tab-open'),
+      tabCourse: root.querySelector('#wikinaut-tab-course'),
+      tabJumps: root.querySelector('#wikinaut-tab-jumps'),
+      tabLaunch: root.querySelector('#wikinaut-tab-launch'),
       settingsSection: root.querySelector('#wikinaut-settings-section'),
+      recap: root.querySelector('#wikinaut-recap'),
+      recapPlace: root.querySelector('#wikinaut-recap-place'),
+      recapJumps: root.querySelector('#wikinaut-recap-jumps'),
+      recapTime: root.querySelector('#wikinaut-recap-time'),
+      recapClose: root.querySelector('#wikinaut-recap-close'),
       status: root.querySelector('#wikinaut-status'),
       routePager: root.querySelector('#wikinaut-route-pager'),
       routePrev: root.querySelector('#wikinaut-route-prev'),
@@ -2086,10 +2170,14 @@
     spacer.setAttribute('aria-hidden', 'true');
     document.body.append(spacer);
     const bottomGap = 16 + 8;   // the console's bottom offset, plus a little air
-    new ResizeObserver(() => {
-      spacer.style.height = `${Math.ceil(dom.panel.offsetHeight + bottomGap)}px`;
+    const observer = new ResizeObserver(() => {
+      // Whichever of the two is showing; the other measures 0. The tab sits flush to the edge.
+      const height = dom.panel.offsetHeight ? dom.panel.offsetHeight + bottomGap : dom.tab.offsetHeight + 8;
+      spacer.style.height = `${Math.ceil(height)}px`;
       positionToast();
-    }).observe(dom.panel);
+    });
+    observer.observe(dom.panel);
+    observer.observe(dom.tab);
   }
 
   function closeSettings() {
@@ -2131,6 +2219,20 @@
 
     dom.chartButton.addEventListener('click', chartCourse);
     dom.beginButton.addEventListener('click', onBeginButton);
+    dom.recapClose.addEventListener('click', Recap.close);
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !runtime.settingsOpen) Recap.close();
+    });
+    dom.minimizeButton.addEventListener('click', Console.minimize);
+    dom.tabOpen.addEventListener('click', () => {
+      Console.open();
+      dom.input.focus({preventScroll: true});
+    });
+    dom.tabLaunch.addEventListener('click', () => {
+      Console.open({remember: false});
+      dom.beginButton.focus({preventScroll: true});
+      beginWalk();
+    });
     dom.routePrev.addEventListener('click', () => cycleRoute(-1));
     dom.routeNext.addEventListener('click', () => cycleRoute(1));
 
@@ -2200,6 +2302,9 @@
     // stop, so end the flight here and hold the course.
     window.addEventListener('pageshow', (event) => {
       if (!event.persisted || !inFlight()) return;
+      // This page's own clock has been running since it was left, across pages the player may have
+      // sat and read. The saved one is right, or gone if the flight finished: then no time is shown.
+      runtime.flight = FlightClock.stopped(Storage.load()?.flight ?? null);
       runtime.navigating = true;
       Traversal.abort();
     });
@@ -2261,7 +2366,8 @@
   function positionToast() {
     const toast = dom.root?.querySelector('.wikinaut-toast');
     if (!toast) return;
-    const panelTop = dom.panel ? dom.panel.getBoundingClientRect().top : window.innerHeight - 120;
+    const host = dom.tab?.hidden === false ? dom.tab : dom.panel;
+    const panelTop = host ? host.getBoundingClientRect().top : window.innerHeight - 120;
     toast.style.bottom = `${Math.max(16, Math.round(window.innerHeight - panelTop + 10))}px`;
   }
 
@@ -2316,9 +2422,11 @@
     runtime.route = null;
     runtime.routes = null;
     runtime.routeIndex = 0;
+    runtime.routesTotal = 0;
     dom.beginButton.disabled = true;
     updateRouteCycle();
     if (!hadCourse) return;
+    Recap.hide();
     Storage.clear();
     renderRoute([]);
     setStatus(IDLE_STATUS);
@@ -2473,13 +2581,14 @@
     }
 
     if (Titles.same(sourceTitle, targetTitle)) {
-      renderRoute([sourceTitle], 0);
+      renderRoute([sourceTitle], {currentIndex: 0});
       setStatus('You are already at your destination. Holding orbit.');
       Phase.set(PHASES.ARRIVED);
       dom.beginButton.disabled = true;
       return;
     }
 
+    Recap.hide();
     Phase.set(PHASES.PLOTTING);
     setBusy(true, `Plotting a course: ${sourceTitle} → ${targetTitle}…`);
     closeSuggestions();
@@ -2489,24 +2598,23 @@
     dom.beginButton.disabled = true;
 
     try {
-      const routes = await Routing.fetchRoutes(sourceTitle, targetTitle);
+      const {routes, total} = await Routing.fetchRoutes(sourceTitle, targetTitle);
       const route = routes[0];
       runtime.routes = routes;
+      runtime.routesTotal = total;
+      FlightClock.reset();
       runtime.routeIndex = 0;
       runtime.route = route;
       Storage.saveRoute(route, {routes, routeIndex: 0});
-      renderRoute(route, 0, 1, alternateRoutes(), runtime.routeIndex);
+      renderRoute(route, {currentIndex: 0, animate: 'course'});
       updateRouteCycle();
-      const hops = route.length - 1;
-      const routeNote =
-        routes.length > 1 ? ` ${routes.length} equally short routes charted.` : '';
-      setStatus(
-        `Course locked — ${hops} ${hops === 1 ? 'jump' : 'jumps'}.${routeNote} Ready to launch.`);
+      setStatus(courseStatus('Course locked', route, routes, total));
       dom.beginButton.disabled = route.length < 2;
       Phase.set(route.length < 2 ? PHASES.IDLE : PHASES.COURSE_READY);
     } catch (error) {
       runtime.route = null;
       runtime.routes = null;
+      runtime.routesTotal = 0;
       runtime.routeIndex = 0;
       Storage.clear();
       dom.beginButton.disabled = true;
@@ -2518,6 +2626,21 @@
     } finally {
       setBusy(false);
     }
+  }
+
+  // "Course locked: 3 jumps. Showing 6 of 214 equally short routes."
+  function courseStatus(lead, route, routes, total) {
+    const n = routes?.length || 0;
+    let note = 'Ready to launch.';
+    if (total > n && n > 1) note = `Showing ${n} of ${total.toLocaleString('en-US')} equally short routes.`;
+    else if (n > 1) note = `${n} equally short routes.`;
+    return `${lead}: ${jumpCount(route)}. ${note}`;
+  }
+
+  // "1 jump", "3 jumps"
+  function jumpCount(route) {
+    const hops = route.length - 1;
+    return `${hops} ${hops === 1 ? 'jump' : 'jumps'}`;
   }
 
   // Phase.set calls this on every transition. In flight the destination input is read-only,
@@ -2559,7 +2682,7 @@
   }
 
   // Route pager: visible only when the last chart produced several equally-short routes
-  // (CSS additionally gates it to the course-ready phase). Label reads "Route k/N".
+  // (CSS additionally gates it to the course-ready phase). Label reads "Route k of N".
   function updateRouteCycle() {
     if (!dom.routePager) return;
     const n = runtime.routes?.length || 0;
@@ -2567,7 +2690,7 @@
     // console is course-ready again, but the other routes needn't pass through this page.
     const midCourse = Titles.indexInRoute(runtime.route || [], Titles.currentPageTitle()) > 0;
     dom.routePager.hidden = n < 2 || midCourse;
-    if (n >= 2) dom.routeLabel.textContent = `Route ${runtime.routeIndex + 1}/${n}`;
+    if (n >= 2) dom.routeLabel.textContent = `Route ${runtime.routeIndex + 1} of ${n}`;
   }
 
   // Step to the previous/next equally-short route (wraps around): swaps the selection,
@@ -2580,123 +2703,264 @@
     runtime.routeIndex = (runtime.routeIndex + delta + n) % n;
     runtime.route = runtime.routes[runtime.routeIndex];
     Storage.saveRoute(runtime.route, {routes: runtime.routes, routeIndex: runtime.routeIndex});
-    renderRoute(runtime.route, 0, 1, alternateRoutes(), runtime.routeIndex);
+    renderRoute(runtime.route, {currentIndex: 0});
     updateRouteCycle();
   }
 
-  // Thin delegate kept so every call site keeps its historical name; the chart itself
-  // lives in the StarMap module below.
-  function renderRoute(route, currentIndex = -1, nextIndex = currentIndex + 1, alternates = [], lane = 0) {
-    StarMap.render(route, currentIndex, nextIndex, alternates, lane);
+  // Draws a route with the charted alternates under it. `animate` is 'course' only when a course
+  // has just been charted, 'leg' on the page a jump lands on, and 'none' for every redraw.
+  function renderRoute(route, {currentIndex = -1, animate = 'none'} = {}) {
+    StarMap.render(route,
+      {currentIndex, animate, alternates: alternateRoutes(), lane: runtime.routeIndex});
   }
 
+  // ─── Minimized console ───────────────────────────────────────────────────────
+  // The console can be tucked into a small tab at the bottom of the window. The choice is the
+  // player's and is remembered across pages, tabs and sessions, separately from Settings (so
+  // "Reset speed & color" leaves it alone). A flight needs the console, so it opens for one without
+  // touching that choice, and stays open on the page where the flight ended: an abort or a stall
+  // leaves a message to read and a Launch key to press.
+  const Console = {
+    _minimized: false,
+    _held: false,      // open for a flight, whatever the player's choice is
+
+    load() {
+      try {
+        const stored = typeof GM_getValue === 'function'
+          ? GM_getValue(CONFIG.minimizedKey, '')
+          : localStorage.getItem(CONFIG.minimizedKey);
+        Console._minimized = stored === '1';
+      } catch {
+        Console._minimized = false;
+      }
+    },
+
+    _remember(minimized) {
+      Console._minimized = minimized;
+      try {
+        if (typeof GM_setValue === 'function') GM_setValue(CONFIG.minimizedKey, minimized ? '1' : '');
+        else localStorage.setItem(CONFIG.minimizedKey, minimized ? '1' : '');
+      } catch {}
+    },
+
+    minimize() {
+      if (inFlight()) return;
+      Console._held = false;
+      Console._remember(true);
+      closeSettings();
+      closeSuggestions();
+      Console.sync();
+      dom.tabOpen.focus({preventScroll: true});
+    },
+
+    // remember: false opens it for now only, leaving the player's choice as it was.
+    open({remember = true} = {}) {
+      if (remember) Console._remember(false);
+      else Console._held = true;
+      Console.sync();
+    },
+
+    // The flight is over and its message has been read: back to the player's choice.
+    release() {
+      Console._held = false;
+      Console.sync();
+    },
+
+    // Show whichever of the console and the tab should be up. Runs on every phase change, so the
+    // tab's course and Launch key follow the phase machine.
+    sync() {
+      if (!dom.tab) return;
+      if (inFlight()) Console._held = true;
+      const tucked = Console._minimized && !Console._held;
+      dom.panel.dataset.minimized = String(tucked);
+      dom.tab.hidden = !tucked;
+      dom.minimizeButton.disabled = inFlight();
+      positionToast();
+      if (!tucked) return;
+
+      const route = runtime.route;
+      // A saved course is offered only where it can be flown from. Launching it from an unrelated
+      // article would discard it.
+      const here = route?.length > 1 ? Titles.indexInRoute(route, Titles.currentPageTitle()) : -1;
+      const ready = Phase.is(PHASES.COURSE_READY) && here !== -1 && here < route.length - 1;
+      dom.tabLaunch.hidden = !ready;
+      dom.tabCourse.textContent = ready ? route[route.length - 1] : 'Wikinaut';
+      dom.tabCourse.dataset.course = String(Boolean(ready));
+      dom.tabJumps.textContent = '';
+      if (ready) {
+        dom.tabJumps.textContent =
+          here > 0 ? `${jumpCount(route.slice(here))} left` : jumpCount(route);
+      }
+    },
+  };
+
+  // ─── Arrival recap ───────────────────────────────────────────────────────────
+  // Shown once, inside the console over the finished chart: where the ship arrived, in how many
+  // jumps, and how long it flew. Nothing is stored, so closing it, charting again or leaving the
+  // page is the end of it.
+  const Recap = {
+    // flightMs is null when the time isn't known (a flight begun on a version that didn't keep it).
+    show(route, flightMs) {
+      const destination = route[route.length - 1];
+      const hops = route.length - 1;
+      const time = flightMs === null ? '' : formatFlightTime(flightMs);
+      dom.recapPlace.textContent = destination;
+      dom.recapJumps.querySelector('strong').textContent = String(hops);
+      dom.recapJumps.querySelector('span').textContent = hops === 1 ? 'jump' : 'jumps';
+      dom.recapTime.querySelector('strong').textContent = time;
+      dom.recapTime.hidden = !time;
+      // The status line is visually replaced by the recap, but it is still what a screen reader
+      // announces, so the news arrives without focus being moved.
+      setStatus(`Arrived at ${destination} in ${jumpCount(route)}${time ? `, ${time}` : ''}.`);
+      dom.panel.dataset.recap = 'true';
+      dom.recap.hidden = false;
+    },
+
+    get isOpen() {
+      return Boolean(dom.recap) && !dom.recap.hidden;
+    },
+
+    // Take it down without touching anything else: a new course is about to use the console.
+    hide() {
+      if (!Recap.isOpen) return;
+      dom.recap.hidden = true;
+      delete dom.panel.dataset.recap;
+    },
+
+    // The player is done with it: clear the finished course and put the console back as it was.
+    close() {
+      if (!Recap.isOpen) return;
+      const hadFocus = dom.recap.contains(document.activeElement);
+      Recap.hide();
+      runtime.route = null;
+      runtime.routes = null;
+      runtime.routeIndex = 0;
+      runtime.routesTotal = 0;
+      renderRoute([]);
+      setStatus(IDLE_STATUS);
+      Console.release();
+      if (hadFocus) (dom.tab.hidden ? dom.input : dom.tabOpen).focus({preventScroll: true});
+    },
+  };
+
   // ─── StarMap — the celestial atlas plate ─────────────────────────────────────
-  // Renders the plotted course as an atlas chart: a hairline graticule with meridian ticks, a
-  // scatter of fixed stars, the voyage line inked in gold (drawn on with stroke-dashoffset so
-  // charting reads as plotting, not a static reveal), and serif star-name labels. `alternates`
-  // are the other equally-short routes, drawn UNDER the selected path as dimmer polylines.
+  // Renders the plotted course as an atlas chart across the whole plate. The course is a dotted
+  // pencil line; the leg being flown is dashed; each leg is inked solid once it has been flown.
+  // The other equally short routes are drawn underneath as dim lines.
   //
   // The layout is keyed on NODE IDENTITY, not on route index: every route that passes through
   // an article meets it at the SAME star, so the paths visibly converge and fan apart — a
-  // route DAG. (The old laneY(hopIndex, routeLength, laneIndex) never looked at the title, so
-  // a shared page was drawn twice, in two places, with two tooltips.)
+  // route DAG.
+  //
+  // One SVG unit is one CSS pixel: the plate is laid out at its measured width, so type stays the
+  // size it is set at, and is redrawn (without animation) when that width changes. The height is
+  // fixed, because the console grows upward from the bottom of the window and a chart that
+  // changed height between pages would move the live Abort key.
   const StarMap = {
-    W: 320,
     H: 176,
-    PAD_X: 28,
-    PAD_V: 34,
+    PAD_V: 46,            // room for a two-line name above the highest star and below the lowest
+    NARROW: 500,          // plate widths below this get tighter margins and smaller type
+    CROWDED_STEP: 150,    // stops closer than this alternate their names above and below
+    LINE_HEIGHT: 1.16,
 
-    render(route, currentIndex = -1, nextIndex = currentIndex + 1, alternates = [], lane = 0) {
+    _args: null,
+    _drawnWidth: 0,
+
+    // animate: 'course' plots the whole course on; 'leg' holds back the leg just flown until
+    // inkLastLeg() draws it; 'none' is a still picture.
+    render(route, {currentIndex = -1, alternates = [], lane = 0, animate = 'none'} = {}) {
       const host = dom.routeStrip;
       host.replaceChildren();
+      StarMap._args = null;
       if (!route || !route.length) {
         if (dom.panel) dom.panel.dataset.expanded = 'false';
         return;
       }
       if (dom.panel) dom.panel.dataset.expanded = 'true';
+      StarMap._args = {route, currentIndex, alternates, lane};
 
-      const {W, H} = StarMap;
+      const W = host.clientWidth;
+      StarMap._drawnWidth = W;
+      if (!W) return;   // the console is minimized: observe() draws it when it opens
+
+      const {H} = StarMap;
       const routes = StarMap.orderedRoutes(route, alternates, lane);
-      let pos = StarMap.layout(routes);
+      const {pos, seed, zigzag} = StarMap.layout(routes, W);
       const usage = StarMap.nodeUsage(routes);
       const n = route.length;
+      const pts = route.map((title, i) => pos.get(StarMap.nodeKey(i, title)));
+      const held = animate === 'leg' && !prefersReducedMotion() ? currentIndex - 1 : -1;
+      const plotting = animate === 'course' && !prefersReducedMotion();
+      const delay = (x) => `--d:${Math.round((x / W) * CONFIG.routeSketchMs)}ms`;
 
-      // Every selected-route node must have resolved to a coordinate. It always does today
-      // (orderedRoutes puts the selected route in the set), but spreading an undefined here
-      // yields {} and the .toFixed() below would throw on a bare object — so fall back to a
-      // solo layout rather than taking the panel down with it. Alternates already guard.
-      let pts = route.map((title, i) => ({i, title, ...pos.get(StarMap.nodeKey(i, title))}));
-      if (pts.some((p) => typeof p.x !== 'number')) {
-        console.warn('[Wikinaut] wn/chart-layout-gap', {route});
-        pos = StarMap.layout([route]);
-        pts = route.map((title, i) => ({i, title, ...pos.get(StarMap.nodeKey(i, title))}));
+      let legs = '';
+      for (let i = 0; i < n - 1; i += 1) {
+        const d = StarMap.legPath(pts[i], pts[i + 1]);
+        const state = i < currentIndex ? 'flown' : i === currentIndex ? 'current' : 'upcoming';
+        // Until it is inked, the leg just flown still shows as the pencil line it was.
+        if (i === held) legs += `<path class="wikinaut-leg-pencil" d="${d}"></path>`;
+        legs += `<path class="wikinaut-leg ${state}${i === held ? ' held' : ''}" ` +
+          `style="${delay(pts[i].x)}" d="${d}"></path>`;
       }
-      const seed = StarMap._seed;
-      const d = StarMap.pathData(pts);
 
       // One <g> per DISTINCT node, never one per route-and-node: a page on three routes is a
-      // single star. Nodes on the selected route carry the labels and the current/next/dest
-      // states; the rest are quiet markers with a tooltip.
-      const onRoute = new Map(pts.map((p) => [StarMap.nodeKey(p.i, p.title), p]));
-      const nodes = [...pos.values()]
-        .sort((a, b) => a.i - b.i)
-        .map((p) => {
-          const key = StarMap.nodeKey(p.i, p.title);
-          const selected = onRoute.get(key);
-          const cls = ['wikinaut-wp'];
-          if (usage.get(key) > 1) cls.push('shared');
-          if (!selected) cls.push('off-route');
-          if (selected) {
-            if (p.i === currentIndex) cls.push('current');
-            if (p.i === nextIndex) cls.push('next');
-            if (p.i === n - 1) cls.push('dest');
-          }
-          const delay =
-            Math.round((n <= 1 ? 0 : p.i / (n - 1)) * CONFIG.routeSketchMs) + 120;
-          const cx = p.x.toFixed(1);
-          const cy = p.y.toFixed(1);
-          let markup = `<g class="${cls.join(' ')}" style="--d:${delay}ms">`;
-          if (selected) {
-            const label = p.title.length > 16 ? `${p.title.slice(0, 15)}…` : p.title;
-            const ly = StarMap.labelY(pts, selected.i, seed);
-            markup +=
-              `<circle class="wikinaut-wp-node" cx="${cx}" cy="${cy}" r="4.4"></circle>` +
-              `<circle class="wikinaut-wp-core" cx="${cx}" cy="${cy}" r="1.8"></circle>` +
-              `<text class="wikinaut-wp-label" x="${cx}" y="${ly.toFixed(1)}" text-anchor="middle">${escapeXml(label)}</text>`;
-          } else {
-            markup += `<circle class="wikinaut-wp-node" cx="${cx}" cy="${cy}" r="2.4"></circle>`;
-          }
-          return `${markup}<title>${escapeXml(p.title)}</title></g>`;
-        })
-        .join('');
+      // single star. Only the selected route's stars carry names.
+      const names = StarMap.placeNames(route, pts, W, zigzag, [...pos.values()]);
+      const onRoute = new Set(route.map((title, i) => StarMap.nodeKey(i, title)));
+      let stars = '';
+      for (const [key, p] of pos) {
+        const at = `cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}"`;
+        const title = `<title>${escapeXml(p.title)}</title>`;
+        const cls = ['wikinaut-wp'];
+        if (usage.get(key) > 1) cls.push('shared');
+        if (!onRoute.has(key)) {
+          stars += `<g class="${cls.join(' ')} off-route" style="${delay(p.x)}">` +
+            `<circle class="wikinaut-wp-node" ${at} r="3"></circle>${title}</g>`;
+          continue;
+        }
+        const dest = p.i === n - 1;
+        if (p.i <= currentIndex) cls.push('flown');
+        if (p.i === currentIndex && !dest) cls.push('current');
+        if (dest) cls.push('dest');
+        const star = dest
+          ? `<path class="wikinaut-wp-node" d="${StarMap.flarePath(p)}"></path>`
+          : `<circle class="wikinaut-wp-node" ${at} r="${p.i === currentIndex ? 5.5 : 4.2}"></circle>`;
+        stars += `<g class="${cls.join(' ')}" style="${delay(p.x)}">${star}${names[p.i]}${title}</g>`;
+      }
 
       // The chart is a picture of the route, so its accessible name IS the route.
-      const hops = n - 1;
-      const summary = hops < 1
+      const summary = n < 2
         ? `Course: ${route[0]}`
-        : `Course, ${hops} ${hops === 1 ? 'jump' : 'jumps'}: ${route.join(' → ')}`;
+        : `Course, ${n - 1} ${n === 2 ? 'jump' : 'jumps'}: ${route.join(' → ')}`;
 
       host.innerHTML =
-        `<svg id="wikinaut-starchart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${escapeXml(summary)}">` +
-        `${StarMap.graticule()}${StarMap.stars(seed)}${StarMap.alternatesMarkup(alternates, pos)}` +
-        `<path id="wikinaut-route-track" d="${d}"></path>` +
-        `<path id="wikinaut-route-path" d="${d}"></path>${nodes}</svg>`;
+        `<svg id="wikinaut-starchart" viewBox="0 0 ${W} ${H}" role="img" ` +
+        `data-plotting="${plotting}" aria-label="${escapeXml(summary)}">` +
+        `${StarMap.graticule(W)}${StarMap.stars(seed, W)}${StarMap.alternatesMarkup(alternates, pos)}` +
+        `${legs}${StarMap.shipMark(pts, currentIndex)}${stars}</svg>`;
+    },
 
-      // "Plot" the voyage line by drawing it on with stroke-dashoffset.
-      const pathEl = host.querySelector('#wikinaut-route-path');
-      if (pathEl && typeof pathEl.getTotalLength === 'function' && n > 1 && !prefersReducedMotion()) {
-        try {
-          const len = pathEl.getTotalLength();
-          pathEl.style.strokeDasharray = String(len);
-          pathEl.style.strokeDashoffset = String(len);
-          pathEl.animate(
-            [{strokeDashoffset: len}, {strokeDashoffset: 0}],
-            {duration: CONFIG.routeSketchMs, easing: 'ease-in-out', fill: 'forwards'},
-          );
-        } catch {
-          /* getTotalLength can throw on detached/zero-size paths; the static line is fine. */
-        }
-      }
+    // Draw the leg the last jump covered. The caller times this for after the ship has arrived, so
+    // it never competes with the page load. Harmless when there is nothing held back.
+    inkLastLeg() {
+      const leg = dom.routeStrip?.querySelector('.wikinaut-leg.held');
+      if (!leg) return;
+      leg.classList.remove('held');
+      if (prefersReducedMotion()) return;
+      const length = leg.getTotalLength();
+      leg.style.strokeDasharray = String(length);
+      leg.animate([{strokeDashoffset: length}, {strokeDashoffset: 0}],
+        {duration: beat(CONFIG.legInkMs), easing: 'ease-in-out'});
+    },
+
+    // Redraw when the plate's width changes: a window resize, or the console opening.
+    observe() {
+      if (typeof ResizeObserver !== 'function') return;
+      new ResizeObserver(() => {
+        if (!StarMap._args || dom.routeStrip.clientWidth === StarMap._drawnWidth) return;
+        const {route, ...options} = StarMap._args;
+        StarMap.render(route, options);
+      }).observe(dom.routeStrip);
     },
 
     // The full route set in LANE order (each route's index in runtime.routes), so the layout is
@@ -2726,37 +2990,24 @@
       return usage;
     },
 
-    // The chart's geometry, computed once for the whole route set and keyed on node identity.
+    // The chart's geometry, computed for the whole route set and keyed on node identity.
     //
     // All equally-short routes have the same length, so the hop index IS the column. Within a
     // column, collect the DISTINCT titles across every route (in lane order — deterministic and
     // selection-independent) and give each one its own slot around the column's baseline.
     //
-    // Every offset below is SEEDED off the route set rather than being a pure function of the
-    // column index, which is what stops the plate from looking machined: the old layout used one
-    // fixed sine, `sin(i * 0.9 + 0.6)`, so any two routes of the same length drew the identical
-    // chart. The seed comes from the memo key, which is built from orderedRoutes and is therefore
-    // selection-independent and stable across reloads — paging ◀/▶ or advancing a hop re-inks the
-    // same stars, it never re-scatters them.
-    layout(routes) {
-      const key = routes.map((r) => r.join('\u0001')).join('\u0002');
-      if (StarMap._layoutKey === key && StarMap._layout) return StarMap._layout;
-
-      const {W, H, PAD_X, PAD_V} = StarMap;
-      const seed = hashString(key);
+    // Offsets are SEEDED off the route set, so two courses don't draw the same machined wave, and
+    // paging, advancing a hop or reloading never re-scatters the stars.
+    layout(routes, W) {
+      const {H, PAD_V} = StarMap;
+      const seed = hashString(routes.map((r) => r.join('\u0001')).join('\u0002'));
       const cols = Math.max(...routes.map((r) => r.length));
-      const innerW = W - PAD_X * 2;
+      const padX = W < StarMap.NARROW ? 22 : 40;
+      const step = cols <= 1 ? 0 : (W - padX * 2) / (cols - 1);
       const amp = (H - PAD_V * 2) / 2;
-      const midY = H / 2;
-      const step = cols <= 1 ? 0 : innerW / (cols - 1);
-
-      // This chart's own wander curve: two harmonics, seeded phase/frequency/mix. One sine
-      // reads as a machined wave; two out-of-phase ones read as a hand-plotted course.
       const phase = seededUnit(seed, 'phase') * Math.PI * 2;
-      const phase2 = seededUnit(seed, 'phase2') * Math.PI * 2;
-      const freq = 0.55 + seededUnit(seed, 'freq') * 0.75;
-      const freq2 = freq * (1.7 + seededUnit(seed, 'freq2') * 1.1);
-      const blend = 0.22 + seededUnit(seed, 'blend') * 0.2;
+      const freq = 1.2 + seededUnit(seed, 'freq') * 1.2;
+      const zigzag = cols > 2 && step < StarMap.CROWDED_STEP;
 
       const columns = Array.from({length: cols}, () => []);
       for (const route of routes) {
@@ -2764,151 +3015,185 @@
           if (!columns[i].includes(title)) columns[i].push(title);
         });
       }
-      const busiest = Math.max(1, ...columns.map((c) => c.length));
 
-      const map = new Map();
+      const pos = new Map();
       columns.forEach((titles, i) => {
-        // Endpoints stay pinned to the margins — source and destination are the two fixed
-        // points of the plate. Interior columns breathe by up to 22% of the gap, which is
-        // under half of it, so columns can never cross or reorder.
+        // Source and destination stay pinned to the margins; interior columns breathe a little.
         const endpoint = i === 0 || i === cols - 1;
-        const nudge = endpoint ? 0 : seededSigned(seed, `x${i}`) * step * 0.22;
-        const colX = cols === 1 ? W / 2 : PAD_X + step * i + nudge;
+        const x = cols === 1
+          ? W / 2
+          : padX + step * i + (endpoint ? 0 : seededSigned(seed, `x${i}`) * step * 0.05);
         const spread = titles.length - 1;
         const spacing = spread ? Math.min(26, (H - PAD_V * 2) / spread) : 0;
-        // Busier columns damp toward the centreline so the fan still fits the margins.
-        const damp = 1 - spread / (busiest + 1);
-        const baseline = midY + amp * damp *
-          ((1 - blend) * Math.sin(i * freq + phase) + blend * Math.sin(i * freq2 + phase2));
-
-        // Per-node jitter is keyed on (column, TITLE) and never on route or lane order, so a
-        // page shared by several routes still resolves to exactly one coordinate — the
-        // converge-and-fan reading of the DAG depends on it.
-        const entries = titles.map((title, k) => ({
-          i,
-          title,
-          x: colX + (endpoint ? 0 : seededSigned(seed, `nx${i}`, title) * 5),
-          y: baseline + (k - spread / 2) * spacing +
-            seededSigned(seed, `y${i}`, title) * (spacing || 9) * 0.28,
-        }));
-
-        StarMap.relaxColumn(entries);
-        for (const entry of entries) map.set(StarMap.nodeKey(i, entry.title), entry);
+        // Crowded single courses alternate high and low, which gives each name the width of two
+        // steps. Otherwise the course wanders, less so in busy columns so the fan stays on the plate.
+        const lift = zigzag && !spread
+          ? (i % 2 ? 1 : -1) * (0.45 + 0.5 * seededUnit(seed, 'lift', i))
+          : (1 - spread / 6) * Math.sin(i * freq + phase);
+        const top = clamp(
+          H / 2 + amp * lift - (spread * spacing) / 2, PAD_V, H - PAD_V - spread * spacing);
+        titles.forEach((title, k) => {
+          pos.set(StarMap.nodeKey(i, title), {
+            i,
+            title,
+            x: x + (endpoint ? 0 : seededSigned(seed, `n${i}`, title) * 4),
+            y: top + k * spacing,
+          });
+        });
       });
-
-      StarMap._layoutKey = key;
-      StarMap._layout = map;
-      StarMap._seed = seed;
-      return map;
+      return {pos, seed, zigzag};
     },
 
-    // Jitter can bring two stars in a column close enough to read as one blob, so pull the
-    // column back apart: sort by y, enforce a minimum gap, then slide the whole column back
-    // inside the vertical margins. Mutates `entries` in place.
-    MIN_NODE_GAP: 11,
+    // The selected route's names as <text> markup, one per stop. A name sits on the side of its star
+    // the course line ISN'T. In a column shared with other routes' stars it goes past the nearer
+    // end of the column instead, so it never covers one. Crowded courses alternate sides, and with
+    // a fan of routes their names go on fixed rails above and below the plate: with stars at any
+    // height, that is the only placement that can't collide. A name set apart from its star is tied
+    // to it by a hairline.
+    placeNames(route, pts, W, zigzag, nodes) {
+      const {H, LINE_HEIGHT} = StarMap;
+      const n = route.length;
+      const fan = nodes.length > n;
+      const narrow = W < StarMap.NARROW;
+      const step = n > 1 ? (pts[n - 1].x - pts[0].x) / (n - 1) : W;
+      return route.map((title, i) => {
+        const p = pts[i];
+        const first = i === 0;
+        const last = i === n - 1 && n > 1;
+        const size = narrow ? 12 : last ? 16 : 14.5;
+        let width = zigzag ? step * 2 - 16 : step * 0.86 - 10;
+        if (first || last) width = zigzag ? step * (n === 3 ? 0.95 : 1.25) : step * (n === 2 ? 0.48 : 0.56);
+        else if (zigzag && (i === 2 || i === n - 3)) width = step * 1.2;
+        const lines = StarMap.wrapName(title, Math.min(width, 240), size);
+        const lineHeight = size * LINE_HEIGHT;
+        const block = lines.length * lineHeight;
 
-    relaxColumn(entries) {
-      const {H, PAD_V, MIN_NODE_GAP} = StarMap;
-      const top = PAD_V;
-      const bottom = H - PAD_V;
-      entries.sort((a, b) => a.y - b.y);
-      for (let k = 1; k < entries.length; k += 1) {
-        const gap = entries[k].y - entries[k - 1].y;
-        if (gap < MIN_NODE_GAP) entries[k].y = entries[k - 1].y + MIN_NODE_GAP;
+        const column = nodes.filter((node) => node.i === i).map((node) => node.y);
+        const top = Math.min(...column);
+        const bottom = Math.max(...column);
+        const neighbourY = ((pts[i - 1] || p).y + (pts[i + 1] || p).y) / 2;
+        let above;
+        if (zigzag) above = i % 2 === 0;
+        else if (column.length > 1) above = p.y - top <= bottom - p.y;
+        else above = neighbourY >= p.y;
+        const rail = zigzag && fan;
+        if (!zigzag && column.length === 1) {
+          if (above && p.y - 13 - block < 0) above = false;
+          else if (!above && p.y + 13 + block > H) above = true;
+        }
+
+        let blockTop;
+        if (rail) blockTop = above ? 1 : H - 1 - block;
+        else blockTop = clamp(above ? top - 13 - block : bottom + 12, 0, H - block);
+        // Baseline of the first line.
+        const y0 = blockTop + size * 0.86;
+        const anchor = n === 1 ? 'middle' : first ? 'start' : last ? 'end' : 'middle';
+        const x = anchor === 'start' ? p.x - 8 : anchor === 'end' ? p.x + 8 : p.x;
+        const spans = lines.map((line, k) =>
+          `<tspan x="${x.toFixed(1)}" y="${(y0 + k * lineHeight).toFixed(1)}">${escapeXml(line)}</tspan>`)
+          .join('');
+        const from = above ? blockTop + block + 3 : blockTop - 3;
+        const leader = Math.abs(from - p.y) > 16
+          ? `<line class="wikinaut-wp-leader" x1="${p.x.toFixed(1)}" x2="${p.x.toFixed(1)}" ` +
+            `y1="${from.toFixed(1)}" y2="${(p.y + (above ? -8 : 8)).toFixed(1)}"></line>`
+          : '';
+        return `${leader}<text class="wikinaut-wp-label" font-size="${size}" text-anchor="${anchor}">${spans}</text>`;
+      });
+    },
+
+    // Break a title over at most two lines of `width` px, ending in an ellipsis if it still
+    // doesn't fit. Every star also carries its full title as a tooltip.
+    _measure: null,
+    wrapName(title, width, size) {
+      StarMap._measure ??= document.createElement('canvas').getContext('2d');
+      const ctx = StarMap._measure;
+      ctx.font = `italic ${size}px ${TYPE.chart}`;
+      const fits = (text) => ctx.measureText(text).width <= width;
+      const cut = (text) => {
+        if (fits(text)) return text;
+        const chars = Array.from(text);
+        while (chars.length > 1 && !fits(`${chars.join('')}…`)) chars.pop();
+        return `${chars.join('').trimEnd()}…`;
+      };
+      if (fits(title)) return [title];
+      const words = title.split(' ');
+      let line = '';
+      while (words.length && fits(`${line} ${words[0]}`.trim())) line = `${line} ${words.shift()}`.trim();
+      return line ? [line, cut(words.join(' '))] : [cut(title)];
+    },
+
+    // A leg stops short of the stars at both ends, so the line never runs through one.
+    legPath(a, b) {
+      const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+      const ux = (b.x - a.x) / length;
+      const uy = (b.y - a.y) / length;
+      const gap = Math.min(9, length / 4);
+      return `M${(a.x + ux * gap).toFixed(1)} ${(a.y + uy * gap).toFixed(1)}` +
+        `L${(b.x - ux * gap).toFixed(1)} ${(b.y - uy * gap).toFixed(1)}`;
+    },
+
+    // The destination: a four-pointed star.
+    flarePath({x, y}) {
+      const at = (dx, dy) => `${(x + dx).toFixed(1)} ${(y + dy).toFixed(1)}`;
+      return `M${at(0, -11)}L${at(2.6, -2.6)}L${at(11, 0)}L${at(2.6, 2.6)}` +
+        `L${at(0, 11)}L${at(-2.6, 2.6)}L${at(-11, 0)}L${at(-2.6, -2.6)}Z`;
+    },
+
+    // A small ship on the leg being flown (CSS shows it only in flight).
+    shipMark(pts, currentIndex) {
+      const a = pts[currentIndex];
+      const b = pts[currentIndex + 1];
+      if (!a || !b) return '';
+      const angle = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
+      return `<path class="wikinaut-chart-ship" d="M9 0L-6 -5.5L-3 0L-6 5.5Z" transform="translate(` +
+        `${((a.x + b.x) / 2).toFixed(1)} ${((a.y + b.y) / 2).toFixed(1)}) rotate(${angle.toFixed(1)})"></path>`;
+    },
+
+    // Atlas graticule: meridians bowing away from the plate's center, and three parallels.
+    graticule(W) {
+      const {H} = StarMap;
+      let grid = '';
+      for (let k = -4; k <= 4; k += 1) {
+        const x = W / 2 + (k * W) / 8;
+        grid += `<path d="M${x.toFixed(1)} 0Q${(x + k * 9).toFixed(1)} ${H / 2} ${x.toFixed(1)} ${H}"></path>`;
       }
-      const overflow = entries[entries.length - 1].y - bottom;
-      if (overflow > 0) for (const entry of entries) entry.y -= overflow;
-      for (const entry of entries) entry.y = clamp(entry.y, top, bottom);
-    },
-
-    _layoutKey: '',
-    _layout: null,
-    _seed: 0,
-
-    // Which side of a star its name sits on. The old rule was a strict odd/even zig-zag on the
-    // hop index, which is half of why the plate read as machined — and it ignored where the
-    // course line actually runs, so a label could land straight on top of it. Put the name on
-    // the side the line ISN'T, break a near-tie with the chart's seed, and force it inward at
-    // the margins so a name can never fall off the plate.
-    LABEL_TOP: 10,        // baselines: the glyphs' ascender still has to fit above this
-    LABEL_BOTTOM: 171,
-
-    labelY(pts, idx, seed) {
-      const p = pts[idx];
-      const prev = pts[idx - 1] || p;
-      const next = pts[idx + 1] || p;
-      const neighbourY = (prev.y + next.y) / 2;
-      let above = neighbourY >= p.y;
-      if (Math.abs(neighbourY - p.y) < 2) above = seededUnit(seed, 'label', p.title) < 0.5;
-      // Flip only when the preferred side would actually run the name off the plate — the
-      // test is on the LABEL's own extent, not on the node's margin, or a node merely near
-      // the top of the band loses its natural side while 25px of clear space sits above it.
-      if (above && p.y - 9 < StarMap.LABEL_TOP) above = false;
-      if (!above && p.y + 15 > StarMap.LABEL_BOTTOM) above = true;
-      return clamp(above ? p.y - 9 : p.y + 15, StarMap.LABEL_TOP, StarMap.LABEL_BOTTOM);
-    },
-
-    pathData(pts) {
-      return pts
-        .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
-        .join(' ');
-    },
-
-    // Atlas graticule: two declination rings, the central meridians, and fine tick marks
-    // along the horizontal meridian like a plate's degree scale.
-    graticule() {
-      const {W, H} = StarMap;
-      const midY = H / 2;
-      let ticks = '';
-      for (let x = 16; x < W; x += 16) {
-        const len = x % 64 === 0 ? 3.5 : 2;
-        ticks += `<line class="wikinaut-chart-tick" x1="${x}" y1="${midY - len}" x2="${x}" y2="${midY + len}"></line>`;
+      for (const y of [H / 4, H / 2, (H * 3) / 4]) {
+        grid += `<path d="M0 ${y}Q${W / 2} ${(y + (y - H / 2) * 0.3).toFixed(1)} ${W} ${y}"></path>`;
       }
-      return `<g class="wikinaut-chart-grid">` +
-        `<circle class="wikinaut-chart-ring" cx="${W / 2}" cy="${midY}" r="${midY - 6}"></circle>` +
-        `<circle class="wikinaut-chart-ring" cx="${W / 2}" cy="${midY}" r="${midY - 28}"></circle>` +
-        `<line x1="0" y1="${midY}" x2="${W}" y2="${midY}"></line>` +
-        `<line x1="${W / 2}" y1="0" x2="${W / 2}" y2="${H}"></line>` +
-        `${ticks}</g>`;
+      return `<g class="wikinaut-chart-grid">${grid}</g>`;
     },
 
     // Scatter of fixed stars — seeded off the chart so two courses don't share a sky, and
     // deterministic so the field never crawls between re-inks.
-    stars(seed) {
-      const {W, H} = StarMap;
+    stars(seed, W) {
       let stars = '';
-      for (let i = 0; i < 28; i += 1) {
+      for (let i = 0; i < W / 14; i += 1) {
         const sx = seededUnit(seed, 'sx', i) * W;
-        const sy = seededUnit(seed, 'sy', i) * H;
-        const r = i % 6 === 0 ? 1.1 : 0.6;
-        stars += `<circle class="wikinaut-chart-star" cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${r}" opacity="${(0.25 + (i % 4) * 0.16).toFixed(2)}"></circle>`;
+        const sy = seededUnit(seed, 'sy', i) * StarMap.H;
+        const r = i % 7 === 0 ? 1.3 : 0.7;
+        stars += `<circle class="wikinaut-chart-star" cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${r}" opacity="${(0.2 + (i % 4) * 0.13).toFixed(2)}"></circle>`;
       }
       return stars;
     },
 
-    // Alternate-route underlay: the other equally-short routes, drawn as dimmer polylines
-    // through the SAME stars the selected route uses. They no longer stamp their own node
-    // circles — a shared page is one star, drawn once by render() — so the only thing an
-    // alternate contributes is its line and its lane color.
+    // Alternate-route underlay: the other equally-short routes, drawn as dimmer lines through the
+    // SAME stars the selected route uses, so all an alternate adds is its line and lane color.
     // Built via paletteRgba (not CSS var()): these land in SVG presentation attributes,
     // which don't resolve custom properties.
     alternatesMarkup(alternates, pos) {
       // The accent lane follows the player's color (rebuilt per render, so live color
       // changes track); the rest stay stock PALETTE — they're the contrast lanes, and
       // streakB here is a lane identity color, not the hyperspace streak.
-      const altColors = [paletteRgba('blue', 0.55), paletteRgba('purple', 0.55),
-        rgbaFromHex(Settings.colorway().base, 0.4), paletteRgba('blueGlow', 0.5),
-        paletteRgba('streakB', 0.45)];
-      let altMarkup = '';
-      alternates.forEach((alt) => {
-        if (alt.route.length < 2) return;
-        const altPts = alt.route.map((title, i) => pos.get(StarMap.nodeKey(i, title)));
-        if (altPts.some((p) => !p)) return;
-        const color = altColors[alt.lane % altColors.length];
-        altMarkup += `<g class="wikinaut-route-alt" style="stroke:${color}">` +
-          `<path d="${StarMap.pathData(altPts)}"></path></g>`;
-      });
-      return altMarkup;
+      const altColors = [paletteRgba('blue', 0.5), paletteRgba('purple', 0.5),
+        rgbaFromHex(Settings.colorway().base, 0.35), paletteRgba('blueGlow', 0.45),
+        paletteRgba('streakB', 0.4)];
+      let markup = '';
+      for (const alt of alternates) {
+        const pts = alt.route.map((title, i) => pos.get(StarMap.nodeKey(i, title)));
+        const d = pts.slice(1).map((p, i) => StarMap.legPath(pts[i], p)).join('');
+        markup += `<path class="wikinaut-route-alt" stroke="${altColors[alt.lane % altColors.length]}" d="${d}"></path>`;
+      }
+      return markup;
     },
   };
 
@@ -2916,6 +3201,36 @@
   // Everything below this marker is engine code. It lives here only because launching
   // reads the charted route the atlas above just drew; keep the section header so the
   // FX/engine boundary grep in CLAUDE.md does not mistake it for part of StarMap.
+
+  // Time spent flying: from liftoff to arrival, page loads included, minus any time spent aborted or
+  // stalled. Wall-clock times, because every page of the flight is a new document. The record rides
+  // along in the saved route.
+  const FlightClock = {
+    // The time flown so far, or null for a missing or nonsensical record.
+    elapsed(flight = runtime.flight) {
+      if (!flight || !Number.isFinite(flight.flownMs) || !Number.isFinite(flight.launchedAt)) return null;
+      const leg = flight.launchedAt ? Date.now() - flight.launchedAt : 0;
+      return flight.flownMs >= 0 && leg >= 0 ? flight.flownMs + leg : null;
+    },
+
+    // The same record with the clock stopped.
+    stopped(flight = runtime.flight) {
+      const flownMs = FlightClock.elapsed(flight);
+      return flownMs === null ? null : {flownMs, launchedAt: 0};
+    },
+
+    reset() {
+      runtime.flight = {flownMs: 0, launchedAt: 0};
+    },
+
+    start() {
+      if (runtime.flight) runtime.flight = {...FlightClock.stopped(), launchedAt: Date.now()};
+    },
+
+    stop() {
+      runtime.flight = FlightClock.stopped();
+    },
+  };
 
   async function beginWalk() {
     const route = runtime.route || Storage.load()?.route;
@@ -2934,7 +3249,9 @@
 
     runtime.abortRequested = false;
     runtime.navigating = false;
+    if (currentIndex === 0) FlightClock.reset();   // from the top; partway along, the time carries on
     Storage.saveRoute(route, {active: true, currentIndex});
+    const keyFocused = document.activeElement === dom.beginButton;
     dom.beginButton.disabled = true;
 
     // Scan for the first hop's link DURING the countdown (it is ~2.5s of otherwise idle time),
@@ -2967,6 +3284,8 @@
     const reduce = prefersReducedMotion();
     try {
       Phase.set(PHASES.COUNTDOWN);
+      // Disabling the key dropped its focus. It is Abort now, so a second Enter must reach it.
+      if (keyFocused) dom.beginButton.focus({preventScroll: true});
       await LaunchSequence.arm(reduce);
       Traversal.checkpoint();
       await LaunchSequence.countdown(reduce, (n) => {
@@ -2979,6 +3298,8 @@
       Traversal.checkpoint();
       Phase.set(PHASES.LAUNCHING);
       setStatus('Launch!');
+      FlightClock.start();
+      Storage.saveRoute(route, {active: true, currentIndex});
       await LaunchSequence.liftoff(reduce);
       Traversal.checkpoint();
     } catch (error) {
@@ -2996,9 +3317,10 @@
   // ─── Routing ─────────────────────────────────────────────────────────────────
 
   const Routing = {
-    // The backend returns ALL equally-short paths for a query (that's what powers the
-    // route-selection feature — no extra backend work). Map every one to a title route,
-    // de-dupe, and cap at CONFIG.maxRoutes for star-map legibility.
+    // The backend returns up to 6 varied equally short paths plus `pathsCount`, how many exist in
+    // all. Map each to a title route, de-dupe, and cap at CONFIG.maxRoutes. A backend from before
+    // pathsCount returns every path instead, so there the number received IS the total.
+    // Resolves to {routes, total}.
     // Successful charts are cached in sessionStorage (short TTL) so re-charting the same
     // pair — retries, backtracking, route-pager exploration across reloads — is instant.
     async fetchRoutes(sourceTitle, targetTitle) {
@@ -3006,7 +3328,7 @@
         `${Titles.canonical(sourceTitle)}${Titles.canonical(targetTitle)}`;
       const cached =
         SessionCache.get(CONFIG.routesCacheKey, cacheId, CONFIG.routesCacheTtlMs);
-      if (cached) return cached.map((route) => [...route]);
+      if (cached) return cached;
 
       let data;
       try {
@@ -3054,8 +3376,12 @@
           {code: 'wn/route-none'});
       }
 
-      SessionCache.put(CONFIG.routesCacheKey, cacheId, routes, CONFIG.routesCacheMax);
-      return routes;
+      const total = Number.isInteger(data.pathsCount) && data.pathsCount >= routes.length
+        ? data.pathsCount
+        : data.paths.length;
+      const charted = {routes, total};
+      SessionCache.put(CONFIG.routesCacheKey, cacheId, charted, CONFIG.routesCacheMax);
+      return charted;
     },
 
     // Backend-supplied messages (page-not-found, bad-request, MediaWiki-style errors — anything
@@ -3251,6 +3577,8 @@
         targetTitle: route[route.length - 1] ?? '',
         routes: runtime.routes ?? undefined,
         routeIndex: runtime.routeIndex ?? 0,
+        flight: runtime.flight ?? undefined,
+        routesTotal: runtime.routesTotal || undefined,
         ...extras,
       });
     },
@@ -3403,13 +3731,21 @@
     // touch route state.
     show({x, y, onAbort}) {
       if (JumpCover._el) return;
-      const color = Settings.colorway().base;
       const cover = document.createElement('div');
       cover.id = 'wikinaut-jump-cover';
       cover.style.setProperty('--wn-cover-x', `${Math.round(x)}px`);
       cover.style.setProperty('--wn-cover-y', `${Math.round(y)}px`);
       const style = document.createElement('style');
+      // The stars are drawn on the veil, which is white or near black; which one can change as the
+      // page's own theme script runs, so CSS picks the color, by the same rule as the veil.
+      const ink = (hex) => `--wn-cover-ink: ${hex}; --wn-cover-glow: ${rgbaFromHex(hex, 0.55)};`;
+      const {base, onLight} = Settings.colorway();
       style.textContent = `${JUMP_VEIL_CSS}
+        #wikinaut-jump-cover { ${ink(onLight)} }
+        html.skin-theme-clientpref-night #wikinaut-jump-cover { ${ink(base)} }
+        @media (prefers-color-scheme: dark) {
+          html.skin-theme-clientpref-os #wikinaut-jump-cover { ${ink(base)} }
+        }
         #wikinaut-jump-cover {
           position: fixed; inset: 0; z-index: 2147482999; overflow: hidden;
           pointer-events: none; transition: opacity ${beat(260)}ms ease;
@@ -3417,7 +3753,7 @@
         #wikinaut-jump-cover .wikinaut-cover-bloom {
           position: absolute; left: var(--wn-cover-x); top: var(--wn-cover-y);
           width: 44vmax; height: 44vmax; margin: -22vmax 0 0 -22vmax; border-radius: 50%;
-          background: radial-gradient(circle, #ffffff 0%, ${rgbaFromHex(color, 0.55)} 34%, transparent 72%);
+          background: radial-gradient(circle, #ffffff 0%, var(--wn-cover-glow) 34%, transparent 72%);
           animation: wikinaut-cover-bloom ${beat(900)}ms ease-out both;
         }
         #wikinaut-jump-cover .wikinaut-cover-stars {
@@ -3425,7 +3761,7 @@
           transform-origin: var(--wn-cover-x) var(--wn-cover-y);
           animation: wikinaut-cover-drift 1800ms linear infinite;
         }
-        #wikinaut-jump-cover svg { position: absolute; left: var(--wn-cover-x); top: var(--wn-cover-y); overflow: visible; }
+        #wikinaut-jump-cover svg { position: absolute; left: var(--wn-cover-x); top: var(--wn-cover-y); overflow: visible; stroke: var(--wn-cover-ink); }
         #wikinaut-jump-cover .wikinaut-cover-stars + .wikinaut-cover-stars { animation-delay: -900ms; }
         @keyframes wikinaut-cover-bloom { from { transform: scale(1); opacity: 1; } to { transform: scale(0.5); opacity: 0; } }
         @keyframes wikinaut-cover-drift {
@@ -3445,7 +3781,7 @@
       };
       const stars = () => {
         const el = layer('wikinaut-cover-stars');
-        el.innerHTML = JumpCover._field(color);
+        el.innerHTML = JumpCover._field();
         return el;
       };
       const abort = document.createElement('button');
@@ -3463,7 +3799,7 @@
     // One layer's stars: short streaks scattered at random and all pointing away from the jump
     // point (the svg's origin), so scaling the layer reads as flying forward. A tiled background
     // was cheaper to write and looked like polka-dot wallpaper.
-    _field(color) {
+    _field() {
       let lines = '';
       for (let i = 0; i < 130; i += 1) {
         const a = Math.random() * Math.PI * 2;
@@ -3472,7 +3808,7 @@
         const at = (r) => `${(Math.cos(a) * r).toFixed(1)} ${(Math.sin(a) * r).toFixed(1)}`;
         lines += `<path d="M${at(from)}L${at(to)}" stroke-width="${(0.8 + Math.random() * 1.6).toFixed(1)}" opacity="${(0.35 + Math.random() * 0.65).toFixed(2)}"/>`;
       }
-      return `<svg width="1" height="1" fill="none" stroke="${color}" stroke-linecap="round">${lines}</svg>`;
+      return `<svg width="1" height="1" fill="none" stroke-linecap="round">${lines}</svg>`;
     },
 
     // The console is up and carries the real Abort key.
@@ -3796,6 +4132,116 @@
     },
   };
 
+  // ─── Finale — the ship's last loop ───────────────────────────────────────────
+  // At the destination the ship pulls one loop out of the heading it arrived on, then climbs away
+  // and out of the window. The wake draws the loop; nothing else is animated, so it costs what a
+  // cruise does. Pure FX: the caller decides what arriving means.
+  const Finale = {
+    LOOP_MS: 1500,
+    EXIT_MS: 600,
+
+    // Resolves true once the ship has left, or false on the first frame keepGoing() says to stop
+    // (the player has moved on to another course). Either way the ship is hidden by then, and never
+    // later: the player may already be launching it again.
+    async play(keepGoing) {
+      const half = CONFIG.figureSize / 2;
+      const start = {x: runtime.figurePosition.x + half, y: runtime.figurePosition.y + half};
+      const path = Finale.plan(start, (runtime.figureAngle * Math.PI) / 180);
+      const loopMs = beat(Finale.LOOP_MS);
+      const exitMs = beat(Finale.EXIT_MS);
+
+      return Finale._while(keepGoing, loopMs + exitMs, (progress, now) => {
+        const elapsed = progress * (loopMs + exitMs);
+        const {x, y, heading} = path.at(elapsed / loopMs, (elapsed - loopMs) / exitMs, exitMs / loopMs);
+        Figure.place(x - half, y - half, (heading * 180) / Math.PI);
+        Trail.addPoint(x - half, y - half, now);
+      });
+    },
+
+    // Reduced motion: the ship just rests where it arrived for a moment. Resolves as play() does.
+    rest(keepGoing) {
+      return Finale._while(keepGoing, beat(600), () => {});
+    },
+
+    // A tween that ends the moment keepGoing() turns false. Throwing is how a frame ends one early.
+    async _while(keepGoing, duration, onFrame) {
+      const stopped = new Error('finale stopped');
+      try {
+        await animate(duration, (progress, now) => {
+          if (!keepGoing()) throw stopped;
+          onFrame(progress, now);
+        });
+        return true;
+      } catch (error) {
+        if (error !== stopped) throw error;
+        return false;
+      } finally {
+        Figure.hide();
+      }
+    },
+
+    // The loop turns toward whichever side has room, as wide as the window allows, and runs on past
+    // the full circle until the ship points as far upward as another half turn can bring it.
+    plan(start, heading) {
+      const margin = CONFIG.figureSize / 2 + 8;
+      const W = window.innerWidth;
+      const H = window.innerHeight;
+      const overflow = (side, radius) => {
+        const cx = start.x - side * Math.sin(heading) * radius;
+        const cy = start.y + side * Math.cos(heading) * radius;
+        return Math.max(0, margin - (cx - radius), cx + radius - (W - margin),
+          margin - (cy - radius), cy + radius - (H - margin));
+      };
+      let radius = Math.min(96, W * 0.2, H * 0.2);
+      let side = 1;
+      for (; ; radius *= 0.85) {
+        side = overflow(1, radius) <= overflow(-1, radius) ? 1 : -1;
+        if (radius < 44 || !overflow(side, radius)) break;
+      }
+
+      let extra = 0;
+      for (let r = 0; r <= Math.PI; r += Math.PI / 12) {
+        if (Math.sin(heading + side * r) < Math.sin(heading + side * extra)) extra = r;
+      }
+      const turn = Math.PI * 2 + extra;
+      const cx = start.x - side * Math.sin(heading) * radius;
+      const cy = start.y + side * Math.cos(heading) * radius;
+      // Arriving in a corner, no loop fits from where the ship is. The circle then drifts into the
+      // window over the first half turn, and the clamp holds the ship inside until it has.
+      const driftX = clamp(cx, margin + radius, W - margin - radius) - cx;
+      const driftY = clamp(cy, margin + radius, H - margin - radius) - cy;
+      const onLoop = (angle) => {
+        const t = Math.min(1, angle / Math.PI);
+        const drift = t * t * (3 - 2 * t);
+        return {
+          x: clamp(cx + driftX * drift + side * Math.sin(heading + side * angle) * radius, margin, W - margin),
+          y: clamp(cy + driftY * drift - side * Math.cos(heading + side * angle) * radius, margin, H - margin),
+          heading: heading + side * angle,
+        };
+      };
+      const last = onLoop(turn);
+      const arc = turn * radius;
+      const away = Math.hypot(W, H);   // from anywhere in the window, this clears its edge
+
+      return {
+        // loop: 0 at the start, 1 where the exit begins; exit: 0 to 1 over the climb-out.
+        // exitShare: the exit's length as a fraction of the loop's.
+        at(loop, exit, exitShare) {
+          if (exit <= 0) return onLoop(turn * (loop * loop * (3 - loop)) / 2);
+          // The loop pulls away from rest and ends at 1.5x its mean speed; the climb starts at
+          // exactly that speed and builds, so there is no kick where they meet.
+          const carried = 1.5 * arc * exitShare * exit;
+          const gone = carried + Math.max(0, away - 1.5 * arc * exitShare) * exit * exit;
+          return {
+            x: last.x + Math.cos(last.heading) * gone,
+            y: last.y + Math.sin(last.heading) * gone,
+            heading: last.heading,
+          };
+        },
+      };
+    },
+  };
+
   // ─── Traversal ───────────────────────────────────────────────────────────────
 
   const Traversal = {
@@ -3828,8 +4274,7 @@
           Storage.save({...state, currentIndex});
         }
 
-        renderRoute(state.route, currentIndex, currentIndex + 1, alternateRoutes(),
-          runtime.routeIndex);
+        renderRoute(state.route, {currentIndex, animate: state.entry ? 'leg' : 'none'});
 
         const isFinal = currentIndex >= state.route.length - 1;
         const nextTitle = isFinal ? null : state.route[currentIndex + 1];
@@ -3882,6 +4327,7 @@
           Traversal.checkpoint();
           await Transition.arrive(state.entry);
           Traversal.checkpoint();
+          StarMap.inkLastLeg();
           // Consume the entry once used.
           Storage.saveRoute(state.route, {active: true, currentIndex});
         }
@@ -3941,6 +4387,7 @@
         console.error('[Wikinaut]', error.code || 'wn/unknown', error);
         setStatus(error.message || 'The ship hit unexpected turbulence. Try again.', {isError: true});
         showToast('Something went sideways. You can try again or chart a new course.');
+        FlightClock.stop();
         Storage.saveRoute(state?.route ?? [], {
           currentIndex: Number.isInteger(state?.currentIndex) ? state.currentIndex : 0,
         });
@@ -3958,6 +4405,7 @@
         // abort (or a back/forward restore) still sweeps everything through _clearFlightFx.
         if (!runtime.navigating) {
           LinkFx.clearReticle();
+          StarMap.inkLastLeg();   // in case the flight ended before the ship arrived
           JumpCover.hide();   // off-course, stalled, or no entry point: never leave a page veiled
           JourneyPortal.deactivate();
           if (dom.panel) delete dom.panel.dataset.jumping;  // un-fade if a jump aborted
@@ -4360,35 +4808,34 @@
     },
 
     async arrive(route) {
+      const flightMs = FlightClock.elapsed();
+      const destination = route[route.length - 1];
       Storage.clear();
-      renderRoute(route, route.length - 1, -1, alternateRoutes(), runtime.routeIndex);
-      const hops = route.length - 1;
-      setStatus(
-        `Arrived at ${route[route.length - 1]} in ${hops} ${hops === 1 ? 'jump' : 'jumps'}. ` +
-          'Set a new destination to fly again.');
+      setStatus(`Arrived at ${destination} in ${jumpCount(route)}.`);
       Phase.set(PHASES.ARRIVED);
-      // Victory flourish where the ship dropped out of warp, then it departs (fades out) —
-      // the ship only exists for the duration of a flight.
+      dom.beginButton.disabled = true;
+      runtime.route = route;
+
       Figure.show();
       Figure.pose('victory');
       const vx = runtime.figurePosition.x + CONFIG.figureSize / 2;
       const vy = runtime.figurePosition.y + CONFIG.figureSize / 2;
       LinkFx.landingBurst(vx, vy);   // celebratory shock-rings at the destination
       Trail.burst(vx, vy, 26);       // and a shower of sparks
-      dom.beginButton.disabled = true;
-      runtime.route = route;
-      await sleep(prefersReducedMotion() ? beat(600) : beat(1600));
-      Figure.hide();
-      Trail.clear();
+      // The console is usable during the finale. If the player types or charts something new, the
+      // ship leaves at once and this flight has nothing more to say. The phase alone can't tell:
+      // charting the page they are on sets ARRIVED again.
+      const here = () => Phase.is(PHASES.ARRIVED) && runtime.route === route;
+      const finished = await (prefersReducedMotion() ? Finale.rest(here) : Finale.play(here));
+      if (!finished || !here()) return;
+
       Phase.set(PHASES.IDLE);
       // The destination is reached: clear it so the console reads as ready for the next
       // voyage rather than offering to chart the course just flown (focus is left alone).
-      // Only if it still names this destination: the player may already be typing the next.
-      if (Titles.same(dom.input.value.trim(), route[route.length - 1])) {
-        dom.input.value = '';
-        runtime.selectedPage = null;
-      }
+      dom.input.value = '';
+      runtime.selectedPage = null;
       updateChartGate();
+      Recap.show(route, flightMs);
     },
 
     // ─── Abort ──────────────────────────────────────────────────────────────────
@@ -4407,6 +4854,7 @@
       if (Array.isArray(route) && here >= route.length - 1) return;
 
       runtime.abortRequested = true;
+      FlightClock.stop();
       if (here !== -1) Storage.saveRoute(route, {active: false, currentIndex: here});
       else Storage.clear();
       Traversal._clearFlightFx();
@@ -5602,6 +6050,25 @@
     return out;
   }
 
+  // The reverse, for color drawn straight onto a light article: darken toward black until it stands
+  // out from white at 3:1.
+  function ensureOnLight(hex, maxLum = 0.3) {
+    let out = hex;
+    for (let i = 0; i < 12 && relativeLuminance(out) > maxLum; i += 1) {
+      out = mixHex(out, '#000000', 0.1);
+    }
+    return out;
+  }
+
+  // Whether the article is in Wikipedia's dark theme. Same rule as JUMP_VEIL_CSS: the skin's own
+  // class decides, and the system color scheme counts only when the skin says to follow it.
+  const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+  function pageIsDark() {
+    const skin = document.documentElement.classList;
+    return skin.contains('skin-theme-clientpref-night') ||
+      (skin.contains('skin-theme-clientpref-os') && systemDark.matches);
+  }
+
   // rgba() string from an arbitrary hex — like paletteRgba, for SVG presentation
   // attributes where var() can't resolve, but fed by the player's color.
   function rgbaFromHex(hex, alpha) {
@@ -5623,6 +6090,7 @@
       deep: mixHex(base, '#000000', 0.20),     // launch-key shadow stop (≈ stock accentDeep)
       streakA: mixHex(base, '#FFFFFF', 0.45),  // hyperspace streaks: pale…
       streakB: mixHex(base, '#000000', 0.25),  // …and deep
+      onLight: ensureOnLight(base),            // the same color where it must show on white
       trailCore: mixHex(base, '#FFFFFF', 0.40),
       trailTail: mixHex(mixHex(base, '#808080', 0.30), '#000000', 0.30), // desaturated ember
       // Console body text. These carry most of the panel's lettering, so they are mixed
@@ -5655,6 +6123,15 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  // "41 s", "1 min 12 s", "2 min"
+  function formatFlightTime(ms) {
+    const total = Math.max(1, Math.round(ms / 1000));
+    const minutes = Math.floor(total / 60);
+    const seconds = total % 60;
+    if (!minutes) return `${seconds} s`;
+    return seconds ? `${minutes} min ${seconds} s` : `${minutes} min`;
   }
 
   // ─── Deterministic noise ─────────────────────────────────────────────────────
@@ -5698,10 +6175,14 @@
 
   function init() {
     Settings.load();
+    Console.load();
     injectStyles();
     createRoot();
     JumpCover.dropAbort();
+    // A flight resuming here holds the console open from the first paint.
+    if (Storage.load()?.active) Console.open({remember: false});
     reserveScrollRoom();
+    StarMap.observe();
     Phase.set(PHASES.IDLE);
     bindEvents();
     Trail.init();
@@ -5721,20 +6202,23 @@
     const state = Storage.load();
     if (state?.route?.length) {
       runtime.route = state.route;
+      runtime.flight = FlightClock.elapsed(state.flight) === null ? null : state.flight;
       // Restore the full route set on EVERY load, mid-flight included: the cycler needs it
       // pre-launch, and the star chart's identity layout needs it throughout the journey (the
       // pager itself stays gated to the course-ready phase, in cycleRoute and in CSS).
       if (Array.isArray(state.routes) && state.routes.length > 1) {
         runtime.routes = state.routes;
         runtime.routeIndex = Number.isInteger(state.routeIndex) ? state.routeIndex : 0;
+        runtime.routesTotal = Number.isInteger(state.routesTotal) ? state.routesTotal : 0;
       }
       dom.input.value = state.targetTitle || state.route[state.route.length - 1] || '';
       // A saved course counts as a locked destination so Chart stays usable on reload.
       runtime.selectedPage = dom.input.value || null;
       if (state.active) dom.panel.dataset.resuming = 'true';  // chart opens without its unfold
-      renderRoute(
-        state.route, state.currentIndex || 0, (state.currentIndex || 0) + 1, alternateRoutes(),
-        runtime.routeIndex);
+      renderRoute(state.route, {
+        currentIndex: state.currentIndex || 0,
+        animate: state.active && state.entry ? 'leg' : 'none',
+      });
       updateRouteCycle();
       if (state.active) {
         setStatus('Resuming course — picking up where the ship left off…');
@@ -5746,7 +6230,11 @@
           Traversal.resume();
         }));
       } else {
-        setStatus('Saved course ready. Press Launch when ready.');
+        // The route choice belongs to the course's first page; partway along, say only that
+        // the course is held.
+        setStatus(state.currentIndex > 0
+          ? 'Saved course ready. Press Launch when ready.'
+          : courseStatus('Course locked', state.route, runtime.routes, runtime.routesTotal));
         dom.beginButton.disabled = state.route.length < 2;
         if (state.route.length >= 2) Phase.set(PHASES.COURSE_READY);
       }
@@ -5773,7 +6261,13 @@
       y: state.entry ? state.entry.y + half : window.innerHeight * 0.4,
       onAbort: () => {
         // Hold the course here; init() then offers it like any other saved one.
-        Storage.save({...state, active: false, entry: undefined, jumpAt: undefined});
+        Storage.save({
+          ...state,
+          active: false,
+          entry: undefined,
+          jumpAt: undefined,
+          flight: FlightClock.stopped(state.flight) ?? undefined,
+        });
         JumpCover.hide();
       },
     });

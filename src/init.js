@@ -2,10 +2,14 @@
 
   function init() {
     Settings.load();
+    Console.load();
     injectStyles();
     createRoot();
     JumpCover.dropAbort();
+    // A flight resuming here holds the console open from the first paint.
+    if (Storage.load()?.active) Console.open({remember: false});
     reserveScrollRoom();
+    StarMap.observe();
     Phase.set(PHASES.IDLE);
     bindEvents();
     Trail.init();
@@ -25,20 +29,23 @@
     const state = Storage.load();
     if (state?.route?.length) {
       runtime.route = state.route;
+      runtime.flight = FlightClock.elapsed(state.flight) === null ? null : state.flight;
       // Restore the full route set on EVERY load, mid-flight included: the cycler needs it
       // pre-launch, and the star chart's identity layout needs it throughout the journey (the
       // pager itself stays gated to the course-ready phase, in cycleRoute and in CSS).
       if (Array.isArray(state.routes) && state.routes.length > 1) {
         runtime.routes = state.routes;
         runtime.routeIndex = Number.isInteger(state.routeIndex) ? state.routeIndex : 0;
+        runtime.routesTotal = Number.isInteger(state.routesTotal) ? state.routesTotal : 0;
       }
       dom.input.value = state.targetTitle || state.route[state.route.length - 1] || '';
       // A saved course counts as a locked destination so Chart stays usable on reload.
       runtime.selectedPage = dom.input.value || null;
       if (state.active) dom.panel.dataset.resuming = 'true';  // chart opens without its unfold
-      renderRoute(
-        state.route, state.currentIndex || 0, (state.currentIndex || 0) + 1, alternateRoutes(),
-        runtime.routeIndex);
+      renderRoute(state.route, {
+        currentIndex: state.currentIndex || 0,
+        animate: state.active && state.entry ? 'leg' : 'none',
+      });
       updateRouteCycle();
       if (state.active) {
         setStatus('Resuming course — picking up where the ship left off…');
@@ -50,7 +57,11 @@
           Traversal.resume();
         }));
       } else {
-        setStatus('Saved course ready. Press Launch when ready.');
+        // The route choice belongs to the course's first page; partway along, say only that
+        // the course is held.
+        setStatus(state.currentIndex > 0
+          ? 'Saved course ready. Press Launch when ready.'
+          : courseStatus('Course locked', state.route, runtime.routes, runtime.routesTotal));
         dom.beginButton.disabled = state.route.length < 2;
         if (state.route.length >= 2) Phase.set(PHASES.COURSE_READY);
       }
@@ -77,7 +88,13 @@
       y: state.entry ? state.entry.y + half : window.innerHeight * 0.4,
       onAbort: () => {
         // Hold the course here; init() then offers it like any other saved one.
-        Storage.save({...state, active: false, entry: undefined, jumpAt: undefined});
+        Storage.save({
+          ...state,
+          active: false,
+          entry: undefined,
+          jumpAt: undefined,
+          flight: FlightClock.stopped(state.flight) ?? undefined,
+        });
         JumpCover.hide();
       },
     });

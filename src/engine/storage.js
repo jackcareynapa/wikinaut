@@ -40,6 +40,8 @@
         targetTitle: route[route.length - 1] ?? '',
         routes: runtime.routes ?? undefined,
         routeIndex: runtime.routeIndex ?? 0,
+        flight: runtime.flight ?? undefined,
+        routesTotal: runtime.routesTotal || undefined,
         ...extras,
       });
     },

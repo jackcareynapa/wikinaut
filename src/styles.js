@@ -65,7 +65,7 @@
       z-index: 2147483000;
       width: min(960px, calc(100vw - 28px));
       display: grid;
-      grid-template-columns: 1fr auto auto auto;
+      grid-template-columns: 1fr auto auto auto auto;
       align-items: center;
       gap: 10px 12px;
       padding: 13px 18px;
@@ -286,9 +286,41 @@
       color: var(--wn-accent-glow);
       margin-bottom: 6px;
     }
+    /* In flight the readout keeps to one line: a wrapped one made the console taller, which slid the
+       live Abort key out from under the pointer. */
+    #wikinaut-panel:is([data-phase="countdown"], [data-phase="launching"], [data-phase="flying"]) #wikinaut-status {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
     /* Faults switch the readout to the signal color — nothing else on the console is red. */
     #wikinaut-status[data-error="true"] { color: var(--wn-signal); }
     #wikinaut-status[data-error="true"]::before { content: '⚠ '; }
+
+    /* Arrival recap: the finished chart's title. The status line stays in the page for screen
+       readers, which announce it. */
+    #wikinaut-recap {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      gap: 6px 30px;
+      padding: 4px 4px 8px;
+      animation: wikinaut-plot-on 420ms ease both;
+    }
+    #wikinaut-recap[hidden], #wikinaut-recap [hidden] { display: none; }
+    #wikinaut-recap span { font: 500 13px/1.4 ${TYPE.label}; color: var(--wn-dim-white); }
+    #wikinaut-recap strong { display: block; font: 400 25px/1.1 ${TYPE.chart}; color: var(--wn-parchment); }
+    #wikinaut-recap-title { flex: 1 1 260px; min-width: 0; }
+    #wikinaut-recap-title strong { font-style: italic; font-size: 28px; color: var(--wn-accent-hot); overflow-wrap: anywhere; }
+    .wikinaut-recap-figure { white-space: nowrap; }
+    #wikinaut-recap-close { align-self: center; margin-left: auto; }
+    #wikinaut-panel[data-recap="true"] #wikinaut-status {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
 
     /* Coarse phase accents on the panel frame (data-phase is the single source of truth for
        "where are we in the flight loop"; data-launch/data-jumping/data-flying below are the
@@ -369,14 +401,7 @@
     }
 
     /* Alternate equally-short routes: dim, thin underlay fan beneath the selected path. */
-    .wikinaut-route-alt path {
-      fill: none;
-      stroke-width: 1;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-      stroke-dasharray: 3 3;
-      opacity: 0.75;
-    }
+    .wikinaut-route-alt { fill: none; stroke-width: 1; stroke-linecap: round; stroke-dasharray: 3 4; }
 
     /* Star-chart screen — grows in place when a course is charted (data-expanded). */
     #wikinaut-starmap {
@@ -395,86 +420,62 @@
     }
     #wikinaut-starchart { display: block; width: 100%; height: 176px; }
 
-    /* Graticule: hairline chart-blue rings and meridians, like an atlas plate's grid. */
-    .wikinaut-chart-grid line { stroke: rgba(var(--wn-blue-rgb),0.22); stroke-width: 0.4; }
-    .wikinaut-chart-ring { fill: none; stroke: rgba(var(--wn-blue-rgb),0.26); stroke-width: 0.5; }
-    .wikinaut-chart-tick { stroke: rgba(var(--wn-blue-rgb),0.35); stroke-width: 0.6; }
+    /* Graticule: hairline chart-blue meridians and parallels, like an atlas plate's grid. */
+    .wikinaut-chart-grid path { fill: none; stroke: rgba(var(--wn-blue-rgb),0.2); stroke-width: 0.7; }
     .wikinaut-chart-star { fill: var(--wn-parchment); }
 
-    /* The voyage line: a dotted survey track with the plotted course inked in gold on top. */
-    #wikinaut-route-track {
+    /* The course: pencilled in dots, dashed while it is being flown, solid ink once flown. */
+    .wikinaut-leg, .wikinaut-leg-pencil {
       fill: none;
-      stroke: rgba(var(--wn-accent-rgb),0.30);
-      stroke-width: 1.2;
+      stroke: rgba(var(--wn-parchment-rgb),0.5);
+      stroke-width: 1.8;
       stroke-linecap: round;
-      stroke-dasharray: 0.5 5;
+      stroke-dasharray: 0.1 7;
     }
-    #wikinaut-route-path {
-      fill: none;
-      stroke: var(--wn-accent);
-      stroke-width: 1.4;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-      filter: drop-shadow(0 0 3px rgba(var(--wn-accent-rgb),0.45));
+    .wikinaut-leg.flown { stroke: var(--wn-accent); stroke-width: 2.6; stroke-dasharray: none; }
+    .wikinaut-leg.held { visibility: hidden; }
+    .wikinaut-chart-ship { display: none; fill: var(--wn-accent-hot); }
+    #wikinaut-panel:is([data-phase="countdown"], [data-phase="launching"], [data-phase="flying"]) .wikinaut-leg.current {
+      stroke: var(--wn-accent-glow);
+      stroke-dasharray: 7 6;
     }
+    #wikinaut-panel:is([data-phase="countdown"], [data-phase="launching"], [data-phase="flying"]) .wikinaut-chart-ship { display: block; }
 
-    .wikinaut-wp {
-      opacity: 0;
-      transform: scale(0.3);
-      transform-box: fill-box;
-      transform-origin: center;
-      animation: wikinaut-wp-pop 380ms cubic-bezier(.2,.8,.2,1) forwards;
-      animation-delay: var(--d, 0ms);
-    }
-    .wikinaut-wp-node { fill: var(--wn-space-ink); stroke: rgba(var(--wn-parchment-rgb),0.55); stroke-width: 1; }
-    .wikinaut-wp-core { fill: rgba(var(--wn-parchment-rgb),0.85); }
-    /* Star names in the atlas serif, italicized — the chart's signature lettering. */
+    .wikinaut-wp-node { fill: var(--wn-space-ink); stroke: rgba(var(--wn-parchment-rgb),0.65); stroke-width: 1.3; }
+    .wikinaut-wp.flown .wikinaut-wp-node { fill: var(--wn-accent); stroke: var(--wn-accent); }
+    .wikinaut-wp.current .wikinaut-wp-node { stroke: var(--wn-accent-glow); stroke-width: 2.2; }
+    /* A page several routes pass through is ONE star; a brighter rim marks where they converge. */
+    .wikinaut-wp.shared:not(.flown) .wikinaut-wp-node { stroke: rgba(var(--wn-parchment-rgb),0.9); }
+    /* Waypoints only the OTHER routes visit: quiet unlabelled markers. */
+    .wikinaut-wp.off-route .wikinaut-wp-node { stroke: rgba(var(--wn-blue-rgb),0.8); }
+    /* The destination is the brightest star on the plate. */
+    .wikinaut-wp.dest .wikinaut-wp-node { fill: var(--wn-accent-hot); stroke: none; }
+    .wikinaut-wp-leader { stroke: rgba(var(--wn-parchment-rgb),0.35); stroke-width: 0.7; }
+    /* Star names in the atlas serif, italicized: the chart's signature lettering. The plate-colored
+       outline keeps a name readable where a route line passes behind it. */
     .wikinaut-wp-label {
-      fill: rgba(var(--wn-parchment-rgb),0.78);
+      fill: rgba(var(--wn-parchment-rgb),0.86);
+      stroke: var(--wn-space-ink);
+      stroke-width: 5px;
+      stroke-linejoin: round;
+      paint-order: stroke;
       font-family: ${TYPE.chart};
       font-style: italic;
-      font-size: 8.5px;
-      letter-spacing: 0.2px;
     }
-    /* A page several routes pass through is ONE star — the layout is keyed on node identity,
-       so the paths converge on it. A wider halo makes that convergence read at a glance. */
-    .wikinaut-wp.shared .wikinaut-wp-node {
-      stroke: rgba(var(--wn-parchment-rgb),0.9);
-      stroke-width: 1.4;
-      filter: drop-shadow(0 0 4px rgba(var(--wn-blue-glow-rgb),0.5));
-    }
-    /* Waypoints only the OTHER routes visit: quiet unlabelled markers. */
-    .wikinaut-wp.off-route .wikinaut-wp-node {
-      stroke: rgba(var(--wn-blue-rgb),0.65);
-      stroke-width: 0.9;
-    }
-    .wikinaut-wp.current .wikinaut-wp-node { stroke: var(--wn-accent); }
-    #wikinaut-panel:is([data-phase="plotting"], [data-phase="course-ready"],
-        [data-phase="countdown"], [data-phase="launching"], [data-phase="flying"],
-        [data-phase="arrived"]) .wikinaut-wp.current .wikinaut-wp-node {
-      animation: wikinaut-wp-pulse 1.8s ease-in-out infinite;
-    }
-    .wikinaut-wp.current .wikinaut-wp-core { fill: var(--wn-accent); }
-    @keyframes wikinaut-wp-pulse {
-      0%,100% { filter: drop-shadow(0 0 3px rgba(var(--wn-accent-rgb),0.4)); }
-      50%     { filter: drop-shadow(0 0 8px rgba(var(--wn-accent-rgb),0.9)); }
-    }
-    .wikinaut-wp.current .wikinaut-wp-label { fill: var(--wn-accent-glow); }
-    .wikinaut-wp.next .wikinaut-wp-node { stroke: var(--wn-blue-glow); }
-    .wikinaut-wp.next .wikinaut-wp-core { fill: var(--wn-blue-glow); }
-    .wikinaut-wp.next .wikinaut-wp-label { fill: var(--wn-blue-glow); }
-    /* The destination is the brightest star on the plate. */
-    .wikinaut-wp.dest .wikinaut-wp-node { stroke: var(--wn-accent); stroke-width: 1.4; }
-    .wikinaut-wp.dest .wikinaut-wp-core { fill: var(--wn-accent-hot); }
+    .wikinaut-wp:is(.current, .dest) .wikinaut-wp-label { fill: var(--wn-accent-hot); }
 
-    @keyframes wikinaut-wp-pop {
-      from { opacity: 0; transform: scale(0.3); }
-      to   { opacity: 1; transform: scale(1); }
+    /* A newly charted course is plotted on from left to right; every later redraw is still. */
+    #wikinaut-starchart[data-plotting="true"] :is(.wikinaut-leg, .wikinaut-wp, .wikinaut-route-alt) {
+      animation: wikinaut-plot-on 260ms ease both;
+      animation-delay: var(--d, 0ms);
     }
+    @keyframes wikinaut-plot-on { from { opacity: 0; } }
 
     /* Atlas imprint line — the plate's publication cartouche. */
     #wikinaut-freshness {
       margin-top: 5px;
+      min-height: 14px;   /* the date loads late; it must not push the Abort key up */
+      line-height: 14px;
       font-family: ${TYPE.label};
       font-size: 9.5px;
       font-weight: 600;
@@ -659,6 +660,56 @@
       animation: wikinaut-landing-burst 640ms cubic-bezier(.2,.7,.3,1) forwards;
     }
 
+    /* ── Minimized tab ─────────────────────────────────────────────────── */
+
+    #wikinaut-panel[data-minimized="true"] { display: none; }
+    /* Lined up with the console's right edge, which also keeps it off Wikipedia's own button in
+       the bottom right corner. */
+    #wikinaut-tab {
+      position: fixed;
+      right: max(14px, calc((100% - 960px) / 2));
+      bottom: 0;
+      z-index: 2147483000;
+      display: flex;
+      max-width: calc(100vw - 28px);
+      overflow: hidden;
+      background: linear-gradient(180deg, #181E31 0%, #10141F 100%);
+      border: 1px solid rgba(0,0,0,0.65);
+      border-bottom: none;
+      border-radius: 6px 6px 0 0;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 4px 18px rgba(0,0,0,0.4);
+    }
+    #wikinaut-tab[hidden], #wikinaut-tab [hidden] { display: none; }
+    #wikinaut-tab button {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      height: 40px;
+      min-width: 0;
+      padding: 0 14px;
+      border: none;
+      background: transparent;
+      color: var(--wn-parchment);
+      font: 600 13px ${TYPE.label};
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background 120ms;
+    }
+    #wikinaut-tab button:hover { background: rgba(var(--wn-accent-rgb),0.12); }
+    #wikinaut-tab button:focus-visible { outline: 2px solid var(--wn-accent-glow); outline-offset: -3px; }
+    #wikinaut-tab svg { flex: none; fill: var(--wn-accent); }
+    #wikinaut-tab-course { overflow: hidden; text-overflow: ellipsis; }
+    #wikinaut-tab-course[data-course="true"] { font: italic 15px ${TYPE.chart}; }
+    #wikinaut-tab-jumps { flex: none; color: var(--wn-dim-white); font-weight: 500; }
+    #wikinaut-tab-jumps:empty { display: none; }
+    #wikinaut-tab #wikinaut-tab-launch {
+      flex: none;
+      background: linear-gradient(180deg, var(--wn-accent-glow) 0%, var(--wn-accent) 60%, var(--wn-accent-deep) 100%);
+      color: var(--wn-ink);
+    }
+    #wikinaut-tab #wikinaut-tab-launch:hover { background: var(--wn-accent-glow); }
+    #wikinaut-tab #wikinaut-tab-launch:focus-visible { outline-color: var(--wn-ink); }
+
     /* ── Settings drawer ───────────────────────────────────────────────── */
 
     #wikinaut-settings-section {
@@ -790,8 +841,10 @@
     .wikinaut-ship-flame-core  { fill: #FFFFFF; }
     /* Cruise thrust: cyan flame, fast flicker (no orange). */
     #wikinaut-ship-shell[data-pose="walking"] .wikinaut-ship-flame,
+    #wikinaut-ship-shell[data-pose="victory"] .wikinaut-ship-flame,
     #wikinaut-ship-shell[data-pose="push"] .wikinaut-ship-flame { opacity: 1; }
     #wikinaut-ship-shell[data-pose="walking"] .wikinaut-ship-flame-flicker,
+    #wikinaut-ship-shell[data-pose="victory"] .wikinaut-ship-flame-flicker,
     #wikinaut-ship-shell[data-pose="push"] .wikinaut-ship-flame-flicker { animation: wikinaut-flame-flicker2 110ms steps(2) infinite; }
     /* Launch torch: longer, with a white-hot core + orange base (wins over cruise). */
     #wikinaut-ship-shell[data-thrust="launch"] .wikinaut-ship-flame { opacity: 1; transform: scaleX(1.55); }
@@ -806,9 +859,6 @@
     }
 
     .wikinaut-ship-body { transform-origin: 50% 50%; }
-    #wikinaut-ship-shell[data-pose="victory"] .wikinaut-ship-body { animation: wikinaut-orbit 2.4s linear infinite; }
-
-    @keyframes wikinaut-orbit { from { transform: rotate(0); } to { transform: rotate(360deg); } }
 
     /* ── Trail canvas ──────────────────────────────────────────────────── */
     #wikinaut-trail-canvas { position: fixed; inset: 0; pointer-events: none; z-index: 2147483001; }
@@ -1013,6 +1063,10 @@
        the plate's paint and on each OTHER child, never an opacity on the panel, which would take
        the key with it. */
     #wikinaut-panel > * { transition: opacity 220ms ease; }
+    /* That rule outranks .wikinaut-button, so the keys' own easing has to be restated with it. */
+    #wikinaut-panel > .wikinaut-button {
+      transition: opacity 220ms ease, box-shadow 120ms, background 120ms, color 120ms, transform 80ms;
+    }
     #wikinaut-panel[data-jumping="true"] {
       pointer-events: none;
       z-index: 2147483647;   /* over the hyperspace field, so the flash can't bury the key */
@@ -1122,7 +1176,7 @@
     /* ── Responsive ────────────────────────────────────────────────────── */
 
     @media (max-width: 640px) {
-      #wikinaut-panel { grid-template-columns: 1fr auto auto; gap: 8px; padding: 10px 12px; }
+      #wikinaut-panel { grid-template-columns: 1fr auto auto auto; gap: 8px; padding: 10px 12px; }
       .wikinaut-field { grid-column: 1 / -1; }
       .wikinaut-button:not(.icon) { padding-left: 9px; padding-right: 9px; }
       #wikinaut-settings-section { grid-template-columns: auto 1fr; }
@@ -1131,9 +1185,9 @@
     /* ── Reduced motion ────────────────────────────────────────────────────
        The JS flight path already collapses its timings and skips the warp/ignition
        visuals when reduce is set; here we silence every surviving decorative CSS
-       keyframe (engine pulse/orbit/flame flicker, launch gantry/smoke/shake/ignition/
+       keyframe (engine flame flicker, launch gantry/smoke/shake/ignition/
        shockwave, hyperspace zoom/streaks/flash/tunnel/ring/stretch, reticle, bursts,
-       plotting blink, launch-ready pulse, waypoint pop/pulse, toast slide) so nothing
+       plotting blink, launch-ready pulse, toast slide) so nothing
        loops or jitters. */
     @media (prefers-reduced-motion: reduce) {
       #wikinaut-ship-shell .wikinaut-ship-body,
@@ -1145,15 +1199,11 @@
       .wikinaut-reticle, .wikinaut-landing-burst,
       .wikinaut-ignition, .wikinaut-shockwave,
       .wikinaut-reveal-pulse,
-      .wikinaut-toast,
+      .wikinaut-toast, #wikinaut-recap,
       #wikinaut-panel[data-phase="plotting"] #wikinaut-status,
-      #wikinaut-panel[data-phase="course-ready"] #wikinaut-begin-button,
-      .wikinaut-wp,
-      .wikinaut-wp-node {
+      #wikinaut-panel[data-phase="course-ready"] #wikinaut-begin-button {
         animation: none !important;
       }
-      /* wp-pop starts waypoints at opacity 0 — without the animation they must land visible. */
-      .wikinaut-wp { opacity: 1; transform: none; }
       #wikinaut-route-card { background-position: 0 0; }
     }
   `;

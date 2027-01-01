@@ -58,7 +58,15 @@
         <button id="wikinaut-begin-button" class="wikinaut-button secondary" type="button" disabled>Launch</button>
         <button id="wikinaut-settings-button" class="wikinaut-button secondary icon" type="button" title="Console settings"
           aria-label="Console settings" aria-controls="wikinaut-settings-section" aria-expanded="false"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="2.4"></circle><path d="M8 1.4v2M8 12.6v2M1.4 8h2M12.6 8h2M3.3 3.3l1.5 1.5M11.2 11.2l1.5 1.5M12.7 3.3l-1.5 1.5M4.8 11.2l-1.5 1.5"></path></svg></button>
+        <button id="wikinaut-minimize-button" class="wikinaut-button secondary icon" type="button" title="Minimize console"
+          aria-label="Minimize console" aria-controls="wikinaut-panel" aria-expanded="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6l5 5 5-5"></path></svg></button>
         <div id="wikinaut-route-card">
+          <div id="wikinaut-recap" role="group" aria-label="Arrival recap" hidden>
+            <div id="wikinaut-recap-title"><span>You have arrived at</span><strong id="wikinaut-recap-place"></strong></div>
+            <div id="wikinaut-recap-jumps" class="wikinaut-recap-figure"><strong></strong> <span></span></div>
+            <div id="wikinaut-recap-time" class="wikinaut-recap-figure"><strong></strong> <span>flight time</span></div>
+            <button id="wikinaut-recap-close" class="wikinaut-button secondary" type="button">Close</button>
+          </div>
           <div id="wikinaut-status" role="status">${IDLE_STATUS}</div>
           <div id="wikinaut-route-pager" hidden>
             <button id="wikinaut-route-prev" class="wikinaut-button secondary icon" type="button"
@@ -90,6 +98,11 @@
           <button id="wikinaut-settings-reset" class="wikinaut-button secondary" type="button">Reset speed &amp; color</button>
         </div>
       </section>
+      <div id="wikinaut-tab" role="group" aria-label="Wikinaut" hidden>
+        <button id="wikinaut-tab-open" type="button" aria-controls="wikinaut-panel" aria-expanded="false"
+          title="Open the Wikinaut console"><svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1L17 17L10 13.5L3 17Z"></path></svg><span id="wikinaut-tab-course"></span><span id="wikinaut-tab-jumps"></span></button>
+        <button id="wikinaut-tab-launch" type="button" hidden>Launch</button>
+      </div>
     `;
     document.documentElement.append(root);
 
@@ -104,7 +117,18 @@
       chartButton: root.querySelector('#wikinaut-chart-button'),
       beginButton: root.querySelector('#wikinaut-begin-button'),
       settingsButton: root.querySelector('#wikinaut-settings-button'),
+      minimizeButton: root.querySelector('#wikinaut-minimize-button'),
+      tab: root.querySelector('#wikinaut-tab'),
+      tabOpen: root.querySelector('#wikinaut-tab-open'),
+      tabCourse: root.querySelector('#wikinaut-tab-course'),
+      tabJumps: root.querySelector('#wikinaut-tab-jumps'),
+      tabLaunch: root.querySelector('#wikinaut-tab-launch'),
       settingsSection: root.querySelector('#wikinaut-settings-section'),
+      recap: root.querySelector('#wikinaut-recap'),
+      recapPlace: root.querySelector('#wikinaut-recap-place'),
+      recapJumps: root.querySelector('#wikinaut-recap-jumps'),
+      recapTime: root.querySelector('#wikinaut-recap-time'),
+      recapClose: root.querySelector('#wikinaut-recap-close'),
       status: root.querySelector('#wikinaut-status'),
       routePager: root.querySelector('#wikinaut-route-pager'),
       routePrev: root.querySelector('#wikinaut-route-prev'),
@@ -135,10 +159,14 @@
     spacer.setAttribute('aria-hidden', 'true');
     document.body.append(spacer);
     const bottomGap = 16 + 8;   // the console's bottom offset, plus a little air
-    new ResizeObserver(() => {
-      spacer.style.height = `${Math.ceil(dom.panel.offsetHeight + bottomGap)}px`;
+    const observer = new ResizeObserver(() => {
+      // Whichever of the two is showing; the other measures 0. The tab sits flush to the edge.
+      const height = dom.panel.offsetHeight ? dom.panel.offsetHeight + bottomGap : dom.tab.offsetHeight + 8;
+      spacer.style.height = `${Math.ceil(height)}px`;
       positionToast();
-    }).observe(dom.panel);
+    });
+    observer.observe(dom.panel);
+    observer.observe(dom.tab);
   }
 
   function closeSettings() {
@@ -180,6 +208,20 @@
 
     dom.chartButton.addEventListener('click', chartCourse);
     dom.beginButton.addEventListener('click', onBeginButton);
+    dom.recapClose.addEventListener('click', Recap.close);
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !runtime.settingsOpen) Recap.close();
+    });
+    dom.minimizeButton.addEventListener('click', Console.minimize);
+    dom.tabOpen.addEventListener('click', () => {
+      Console.open();
+      dom.input.focus({preventScroll: true});
+    });
+    dom.tabLaunch.addEventListener('click', () => {
+      Console.open({remember: false});
+      dom.beginButton.focus({preventScroll: true});
+      beginWalk();
+    });
     dom.routePrev.addEventListener('click', () => cycleRoute(-1));
     dom.routeNext.addEventListener('click', () => cycleRoute(1));
 
@@ -249,6 +291,9 @@
     // stop, so end the flight here and hold the course.
     window.addEventListener('pageshow', (event) => {
       if (!event.persisted || !inFlight()) return;
+      // This page's own clock has been running since it was left, across pages the player may have
+      // sat and read. The saved one is right, or gone if the flight finished: then no time is shown.
+      runtime.flight = FlightClock.stopped(Storage.load()?.flight ?? null);
       runtime.navigating = true;
       Traversal.abort();
     });
